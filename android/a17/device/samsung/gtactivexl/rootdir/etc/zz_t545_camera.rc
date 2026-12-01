@@ -1,0 +1,17 @@
+# SPDX-License-Identifier: Apache-2.0
+# Cameras: the AOSP 64-bit legacy provider loads /vendor/lib64/hw/camera.libcamera.so (ro.hardware.camera=libcamera). Same service
+# as the provider's own rc (parsed earlier: "zz_" sorts after it), plus the libcamera environment of the A16 everyday image.
+service vendor.camera-provider-2-4 /vendor/bin/hw/android.hardware.camera.provider@2.4-service_64
+    override
+    interface android.hardware.camera.provider@2.4::ICameraProvider legacy/0
+    class hal
+    user cameraserver
+    group audio camera input drmrpc system media_rw sdcard_rw media
+    ioprio rt 4
+    capabilities SYS_NICE
+    task_profiles CameraServiceCapacity MaxPerformance
+    # libcamera logs through syslog(), which bionic forwards to logcat
+    setenv LIBCAMERA_LOG_FILE syslog
+    setenv LIBCAMERA_LOG_LEVELS *:INFO
+    # binned 2104x1560 preview; stills switch the sensor to full resolution (/cache/t545/etc/libcamera/hal_resolution.txt)
+    setenv LIBCAMERA_HAL_MAX_RESOLUTION 2100x1560

@@ -1,0 +1,17 @@
+diff --git a/service/java/com/android/server/wifi/WifiNative.java b/service/java/com/android/server/wifi/WifiNative.java
+index e2f6205..063177e 100644
+--- a/service/java/com/android/server/wifi/WifiNative.java
++++ b/service/java/com/android/server/wifi/WifiNative.java
+@@ -986,7 +986,11 @@ public class WifiNative {
+             // Invoke the external callback only if the iface was not destroyed because of vendor
+             // HAL crash. In case of vendor HAL crash, let the crash recovery destroy the mode
+             // managers.
+-            if (mWifiVendorHal.isVendorHalReady()) {
++            // Without a vendor HAL there is no crash to recover from, and the teardown simulated by
++            // handleIfaceCreationWhenVendorHalNotSupported() must reach the mode manager as well:
++            // otherwise a client mode manager stays up on the interface hostapd took over for a
++            // soft AP, and once the AP stops Wi-Fi does not reconnect until it is toggled.
++            if (mWifiVendorHal.isVendorHalReady() || !mWifiVendorHal.isVendorHalSupported()) {
+                 iface.externalListener.onDestroyed(iface.name);
+             }
+         }

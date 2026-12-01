@@ -1,0 +1,44 @@
+# SPDX-License-Identifier: Apache-2.0
+/vendor/bin/t545-setup\.sh                                              u:object_r:t545_setup_exec:s0
+# static linux-msm daemons exec'd by t545-setup.sh (same domain, execute_no_trans)
+/vendor/bin/t545-(rmtfs|tqftpserv|hexagonrpcd)                          u:object_r:t545_setup_exec:s0
+/vendor/bin/hw/android\.hardware\.gnss-service\.t545                         u:object_r:hal_gnss_default_exec:s0
+/vendor/bin/hw/android\.hardware\.composer\.hwc3-service\.drm           u:object_r:hal_graphics_composer_default_exec:s0
+/vendor/bin/hw/android\.hardware\.graphics\.allocator-service\.minigbm  u:object_r:hal_graphics_allocator_default_exec:s0
+/vendor/bin/hw/android\.hardware\.media\.c2@1\.2-service-v4l2              u:object_r:mediacodec_exec:s0
+/vendor/bin/hw/android\.hardware\.security\.keymint-service\.nonsecure  u:object_r:hal_keymint_default_exec:s0
+
+/vendor/lib(64)?/hw/mapper\.minigbm\.so                                 u:object_r:same_process_hal_file:s0
+/vendor/lib(64)?/hw/gralloc\.minigbm\.so                                u:object_r:same_process_hal_file:s0
+/vendor/lib(64)?/libminigbm_gralloc\.so                                 u:object_r:same_process_hal_file:s0
+/vendor/lib(64)?/hw/vulkan\.freedreno\.so                               u:object_r:same_process_hal_file:s0
+/vendor/lib(64)?/libdrm\.so                                             u:object_r:same_process_hal_file:s0
+/vendor/lib(64)?/libdrm_freedreno\.so                                   u:object_r:same_process_hal_file:s0
+/vendor/lib(64)?/libgallium_dri\.so                                     u:object_r:same_process_hal_file:s0
+/vendor/lib(64)?/libglapi\.so                                           u:object_r:same_process_hal_file:s0
+/vendor/lib(64)?/dri/.*                                                 u:object_r:same_process_hal_file:s0
+
+/vendor/firmware(/.*)?                                                  u:object_r:vendor_firmware_file:s0
+# mount points of the vfat firmware partitions (context=firmware_file once mounted)
+/vendor/firmware/apnhlos(/.*)?                                          u:object_r:firmware_file:s0
+/vendor/firmware/modem(/.*)?                                            u:object_r:firmware_file:s0
+/vendor/lib/modules(/.*)?                                               u:object_r:vendor_kernel_modules:s0
+
+/dev/dri                                                                u:object_r:gpu_device:s0
+/dev/dri/card[0-9]                                                      u:object_r:graphics_device:s0
+/dev/dri/renderD128                                                     u:object_r:gpu_device:s0
+/dev/media[0-9]+                                                        u:object_r:video_device:s0
+/dev/v4l-subdev[0-9]+                                                   u:object_r:video_device:s0
+/dev/cvp-t545-isp                                                       u:object_r:video_device:s0
+/dev/fastrpc-.*                                                         u:object_r:xdsp_device:s0
+/dev/block/zram0                                                        u:object_r:swap_block_device:s0
+/dev/block/by-name/userdata                                             u:object_r:userdata_block_device:s0
+/dev/block/mmcblk0p57                                                   u:object_r:userdata_block_device:s0
+/dev/block/by-name/(modemst1|modemst2|fsg|fsc)                          u:object_r:t545_efs_block_device:s0
+/dev/pn547                                                              u:object_r:nfc_device:s0
+/dev/t545fw(/.*)?                                                       u:object_r:t545_fw_file:s0
+/dev/t545hrpc(/.*)?                                                     u:object_r:t545_hrpc_file:s0
+
+/mnt/vendor/t545cache(/.*)?                                             u:object_r:t545_cache_file:s0
+/vendor/bin/tinymix                                                     u:object_r:t545_setup_exec:s0
+/dev/qcom_rmtfs_mem[0-9]+                                               u:object_r:t545_rmtfs_device:s0

@@ -1,0 +1,31 @@
+diff --git a/drm/DrmMode.h b/drm/DrmMode.h
+index e0516c0..1fb3ba1 100644
+--- a/drm/DrmMode.h
++++ b/drm/DrmMode.h
+@@ -16,6 +16,8 @@
+ 
+ #pragma once
+ 
++#include <cmath>
++
+ #include <xf86drmMode.h>
+ 
+ #include <cstdint>
+@@ -46,8 +48,15 @@ class DrmMode {
+       return float(mode_.vrefresh);
+     }
+     // Always recalculate refresh to report correct float rate
+-    return static_cast<float>(mode_.clock) /
+-           (float)(mode_.vtotal * mode_.htotal) * 1000.0F;
++    const float rate = static_cast<float>(mode_.clock) /
++                       (float)(mode_.vtotal * mode_.htotal) * 1000.0F;
++    // T545: the pixel clock is kHz-rounded (60.002518 Hz for a 60 Hz panel). SurfaceFlinger matches render-rate votes with a
++    // 0.001 Hz margin, so every [0, 60] vote (default refresh rate, Battery Saver) excluded the only mode and rendered at
++    // 30 Hz. Report the nominal integer rate when the computed one is within 0.01 Hz of it (59.94 Hz modes stay exact).
++    if (mode_.vrefresh != 0 && std::abs(rate - float(mode_.vrefresh)) < 0.01F) {
++      return float(mode_.vrefresh);
++    }
++    return rate;
+   }
+ 
+   auto GetVSyncPeriodNs() const {

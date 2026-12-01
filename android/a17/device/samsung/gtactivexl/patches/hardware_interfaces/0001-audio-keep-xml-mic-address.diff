@@ -1,0 +1,13 @@
+diff --git a/audio/aidl/default/XsdcConversion.cpp b/audio/aidl/default/XsdcConversion.cpp
+index fbda7aa..00c50cb 100644
+--- a/audio/aidl/default/XsdcConversion.cpp
++++ b/audio/aidl/default/XsdcConversion.cpp
+@@ -236,6 +236,8 @@ ConversionResult<AudioDevice> createAudioDevice(
+                                ? AudioDeviceAddress::make<AudioDeviceAddress::Tag::id>(
+                                          xDevicePort.getAddress())
+                                : AudioDeviceAddress{}};
++    // an explicit XML address (e.g. "CARD_0_DEV_2" for the primary module) is kept
++    if (xDevicePort.hasAddress()) return device;
+     if (device.type.type == AudioDeviceType::IN_MICROPHONE && device.type.connection.empty()) {
+         device.address = "bottom";
+     } else if (device.type.type == AudioDeviceType::IN_MICROPHONE_BACK &&

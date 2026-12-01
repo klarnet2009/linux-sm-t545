@@ -1,0 +1,258 @@
+--- a/external/v4l2_codec2/v4l2/include/v4l2_codec2/v4l2/V4L2ComponentCommon.h
++++ b/external/v4l2_codec2/v4l2/include/v4l2_codec2/v4l2/V4L2ComponentCommon.h
+@@ -15,6 +15,7 @@
+ struct V4L2ComponentName {
+     static const std::string kH264Encoder;
+     static const std::string kVP8Encoder;
++    static const std::string kHEVCEncoder;
+     static const std::string kVP9Encoder;
+ 
+     static const std::string kH264Decoder;
+--- a/external/v4l2_codec2/v4l2/V4L2ComponentCommon.cpp
++++ b/external/v4l2_codec2/v4l2/V4L2ComponentCommon.cpp
+@@ -15,6 +15,7 @@
+ const std::string V4L2ComponentName::kH264Encoder = "c2.v4l2.avc.encoder";
+ const std::string V4L2ComponentName::kVP8Encoder = "c2.v4l2.vp8.encoder";
+ const std::string V4L2ComponentName::kVP9Encoder = "c2.v4l2.vp9.encoder";
++const std::string V4L2ComponentName::kHEVCEncoder = "c2.v4l2.hevc.encoder";
+ 
+ const std::string V4L2ComponentName::kH264Decoder = "c2.v4l2.avc.decoder";
+ const std::string V4L2ComponentName::kVP8Decoder = "c2.v4l2.vp8.decoder";
+@@ -29,6 +30,7 @@
+ // static
+ bool V4L2ComponentName::isValid(const std::string& name) {
+     return name == kH264Encoder || name == kVP8Encoder || name == kVP9Encoder ||
++           name == kHEVCEncoder ||
+            name == kH264Decoder || name == kVP8Decoder || name == kVP9Decoder ||
+            name == kHEVCDecoder || name == kAV1Decoder || name == kH264SecureDecoder ||
+            name == kVP8SecureDecoder || name == kVP9SecureDecoder || name == kHEVCSecureDecoder;
+@@ -38,7 +40,8 @@
+ bool V4L2ComponentName::isEncoder(const std::string& name) {
+     ALOG_ASSERT(isValid(name));
+ 
+-    return name == kH264Encoder || name == kVP8Encoder || name == kVP9Encoder;
++    return name == kH264Encoder || name == kVP8Encoder || name == kVP9Encoder ||
++           name == kHEVCEncoder;
+ }
+ 
+ // static
+@@ -67,6 +70,7 @@
+             {kVP9Encoder, VideoCodec::VP9},
+ 
+             {kHEVCDecoder, VideoCodec::HEVC}, {kHEVCSecureDecoder, VideoCodec::HEVC},
++            {kHEVCEncoder, VideoCodec::HEVC},
+ 
+             {kAV1Decoder, VideoCodec::AV1},
+     };
+--- a/external/v4l2_codec2/v4l2/V4L2ComponentStore.cpp
++++ b/external/v4l2_codec2/v4l2/V4L2ComponentStore.cpp
+@@ -62,6 +62,10 @@
+         has(V4L2Device::Type::kEncoder, V4L2_PIX_FMT_VP9))
+         builder.encoder(V4L2ComponentName::kVP9Encoder, VideoCodec::VP9,
+                         &V4L2ComponentFactory::create);
++    if (property_get_bool("ro.vendor.v4l2_codec2.encoder.supported.hevc", false) &&
++        has(V4L2Device::Type::kEncoder, V4L2_PIX_FMT_HEVC))
++        builder.encoder(V4L2ComponentName::kHEVCEncoder, VideoCodec::HEVC,
++                        &V4L2ComponentFactory::create);
+ 
+     if (property_get_bool("ro.vendor.v4l2_codec2.decoder.supported.h264", false) &&
+         has(V4L2Device::Type::kDecoder, V4L2_PIX_FMT_H264))
+--- a/external/v4l2_codec2/components/EncodeInterface.cpp
++++ b/external/v4l2_codec2/components/EncodeInterface.cpp
+@@ -47,6 +47,18 @@
+ C2Config::level_t EncodeInterface::lowestConfigLevel = C2Config::LEVEL_UNUSED;
+ 
+ // static
++// T545: Venus HEVC encoder, Main profile only (8-bit NV12 input).
++static C2R HEVCProfileLevelSetter(bool /*mayBlock*/,
++                                  C2InterfaceHelper::C2P<C2StreamProfileLevelInfo::output>& info) {
++    if (!info.F(info.v.profile).supportsAtAll(info.v.profile)) {
++        info.set().profile = C2Config::PROFILE_HEVC_MAIN;
++    }
++    if (!info.F(info.v.level).supportsAtAll(info.v.level)) {
++        info.set().level = C2Config::LEVEL_HEVC_MAIN_4_1;
++    }
++    return C2R::Ok();
++}
++
+ C2R EncodeInterface::H264ProfileLevelSetter(bool /*mayBlock*/,
+                                             C2P<C2StreamProfileLevelInfo::output>& info,
+                                             const C2P<C2StreamPictureSizeInfo::input>& videoSize,
+@@ -274,6 +286,22 @@
+                                                  C2Config::LEVEL_AVC_5, C2Config::LEVEL_AVC_5_1})})
+                         .withSetter(H264ProfileLevelSetter, mInputVisibleSize, mFrameRate, mBitrate)
+                         .build());
++    } else if (caps.codec == VideoCodec::HEVC) {
++        outputMime = MEDIA_MIMETYPE_VIDEO_HEVC;
++        addParameter(
++                DefineParam(mProfileLevel, C2_PARAMKEY_PROFILE_LEVEL)
++                        .withDefault(new C2StreamProfileLevelInfo::output(
++                                0u, C2Config::PROFILE_HEVC_MAIN, C2Config::LEVEL_HEVC_MAIN_4_1))
++                        .withFields(
++                                {C2F(mProfileLevel, profile).oneOf({C2Config::PROFILE_HEVC_MAIN}),
++                                 C2F(mProfileLevel, level)
++                                         .oneOf({C2Config::LEVEL_HEVC_MAIN_1, C2Config::LEVEL_HEVC_MAIN_2,
++                                                 C2Config::LEVEL_HEVC_MAIN_2_1, C2Config::LEVEL_HEVC_MAIN_3,
++                                                 C2Config::LEVEL_HEVC_MAIN_3_1, C2Config::LEVEL_HEVC_MAIN_4,
++                                                 C2Config::LEVEL_HEVC_MAIN_4_1, C2Config::LEVEL_HEVC_MAIN_5,
++                                                 C2Config::LEVEL_HEVC_MAIN_5_1})})
++                        .withSetter(HEVCProfileLevelSetter)
++                        .build());
+     } else if (caps.codec == VideoCodec::VP8) {
+         outputMime = MEDIA_MIMETYPE_VIDEO_VP8;
+         // VP8 doesn't have conventional profiles, we'll use profile0 if the VP8 codec is requested.
+--- a/external/v4l2_codec2/v4l2/V4L2Encoder.cpp
++++ b/external/v4l2_codec2/v4l2/V4L2Encoder.cpp
+@@ -629,8 +629,15 @@
+     // Additional optional controls:
+     // - Enable macroblock-level bitrate control.
+     // - Set GOP length to 0 to disable periodic key frames.
+-    mDevice->setExtCtrls(V4L2_CTRL_CLASS_MPEG, {V4L2ExtCtrl(V4L2_CID_MPEG_VIDEO_MB_RC_ENABLE, 1),
+-                                                V4L2ExtCtrl(V4L2_CID_MPEG_VIDEO_GOP_SIZE, 0)});
++    // T545: separate calls, one unsupported control fails the whole batch (Venus has no MB_RC_ENABLE).
++    // Venus rejects GOP 0 and would keep its default GOP 30, whose I-frames are not IDR but are flagged as
++    // key frames; the largest GOP leaves only the forced (IDR) key frames below.
++    mDevice->setExtCtrls(V4L2_CTRL_CLASS_MPEG, {V4L2ExtCtrl(V4L2_CID_MPEG_VIDEO_MB_RC_ENABLE, 1)});
++    if (!mDevice->setExtCtrls(V4L2_CTRL_CLASS_MPEG, {V4L2ExtCtrl(V4L2_CID_MPEG_VIDEO_GOP_SIZE, 0)}) &&
++        !mDevice->setExtCtrls(V4L2_CTRL_CLASS_MPEG,
++                              {V4L2ExtCtrl(V4L2_CID_MPEG_VIDEO_GOP_SIZE, (1 << 16) - 1)})) {
++        ALOGW("Failed to disable periodic key frames");
++    }
+ 
+     // All controls below are H.264-specific, so we can return here if the profile is not H.264.
+     if (outputProfile >= C2Config::PROFILE_AVC_BASELINE &&
+@@ -638,6 +645,30 @@
+         return configureH264(outputProfile, outputH264Level);
+     }
+ 
++    // T545: Venus HEVC encoder. VPS/SPS/PPS must go in front of every IDR (the CSD is taken from the
++    // first output buffer, there is no manual HEVC injection). Venus has no PREPEND_SPSPPS_TO_IDR control:
++    // its HEADER_MODE JOINED_WITH_1ST_FRAME enables the firmware's sync-frame sequence header instead.
++    if (outputProfile >= C2Config::PROFILE_HEVC_MAIN && outputProfile <= C2Config::PROFILE_HEVC_3D_MAIN) {
++        if (mDevice->isCtrlExposed(V4L2_CID_MPEG_VIDEO_PREPEND_SPSPPS_TO_IDR)) {
++            if (!mDevice->setExtCtrls(V4L2_CTRL_CLASS_MPEG,
++                                      {V4L2ExtCtrl(V4L2_CID_MPEG_VIDEO_PREPEND_SPSPPS_TO_IDR, 1)})) {
++                ALOGE("Failed to configure device to prepend VPS, SPS and PPS to each IDR");
++                return false;
++            }
++        } else if (!mDevice->setExtCtrls(V4L2_CTRL_CLASS_MPEG,
++                                         {V4L2ExtCtrl(V4L2_CID_MPEG_VIDEO_HEADER_MODE,
++                                                      V4L2_MPEG_VIDEO_HEADER_MODE_JOINED_WITH_1ST_FRAME)})) {
++            ALOGE("Failed to configure device to emit VPS, SPS and PPS with each IDR");
++            return false;
++        }
++        mInjectParamsBeforeIDR = false;
++        mDevice->setExtCtrls(V4L2_CTRL_CLASS_MPEG,
++                             {V4L2ExtCtrl(V4L2_CID_MPEG_VIDEO_HEVC_PROFILE,
++                                          V4L2_MPEG_VIDEO_HEVC_PROFILE_MAIN)});
++        mDevice->setExtCtrls(V4L2_CTRL_CLASS_MPEG, {V4L2ExtCtrl(V4L2_CID_MPEG_VIDEO_B_FRAMES, 0)});
++        return true;
++    }
++
+     return true;
+ }
+ 
+--- a/external/v4l2_codec2/common/EncodeHelpers.cpp
++++ b/external/v4l2_codec2/common/EncodeHelpers.cpp
+@@ -15,6 +15,7 @@
+ #include <utils/Log.h>
+ 
+ #include <v4l2_codec2/common/H264NalParser.h>
++#include <v4l2_codec2/common/HEVCNalParser.h>
+ 
+ namespace android {
+ 
+@@ -132,6 +133,26 @@
+     return foundSPS && foundPPS;
+ }
+ 
++bool extractHEVCCSDInfo(std::unique_ptr<C2StreamInitDataInfo::output>* const csd,
++                        const uint8_t* data, size_t length) {
++    csd->reset();
++    std::vector<uint8_t> config;
++    HEVCNalParser parser(data, length);
++    while (parser.locateNextNal()) {
++        if (parser.length() == 0) continue;
++        const uint8_t type = parser.type();
++        if (type == 32 || type == 33 || type == 34) {  // VPS, SPS, PPS
++            config.insert(config.end(), {0x00, 0x00, 0x00, 0x01});
++            config.insert(config.end(), parser.data(), parser.data() + parser.length());
++        }
++    }
++    if (config.empty()) return false;
++    ALOGV("Extracted HEVC codec config data: length=%zu", config.size());
++    *csd = C2StreamInitDataInfo::output::AllocUnique(config.size(), 0u);
++    memcpy((*csd)->m.value, config.data(), config.size());
++    return true;
++}
++
+ bool extractCSDInfo(std::unique_ptr<C2StreamInitDataInfo::output>* const csd, const uint8_t* data,
+                     size_t length) {
+     csd->reset();
+--- a/external/v4l2_codec2/common/include/v4l2_codec2/common/EncodeHelpers.h
++++ b/external/v4l2_codec2/common/include/v4l2_codec2/common/EncodeHelpers.h
+@@ -51,6 +51,10 @@
+ // When encoding a video the codec-specific data (CSD; e.g. SPS and PPS for H264 encoding) will be
+ // concatenated to the first encoded slice. This function extracts the CSD out of the bitstream and
+ // stores it into |csd|. Returns whether extracting CSD info was successful.
++// T545: HEVC variant, collects the VPS, SPS and PPS NAL units with start codes.
++bool extractHEVCCSDInfo(std::unique_ptr<C2StreamInitDataInfo::output>* const csd,
++                        const uint8_t* data, size_t length);
++
+ bool extractCSDInfo(std::unique_ptr<C2StreamInitDataInfo::output>* const csd, const uint8_t* data,
+                     size_t length);
+ 
+--- a/external/v4l2_codec2/components/EncodeComponent.cpp
++++ b/external/v4l2_codec2/components/EncodeComponent.cpp
+@@ -888,7 +888,10 @@
+         ALOGV("No CSD submitted yet, extracting CSD");
+         std::unique_ptr<C2StreamInitDataInfo::output> csd;
+         C2ReadView view = constBlock.map().get();
+-        if (!extractCSDInfo(&csd, view.data(), view.capacity())) {
++        const C2Config::profile_t outputProfile = mInterface->getOutputProfile();
++        const bool hevc = outputProfile >= C2Config::PROFILE_HEVC_MAIN && outputProfile <= C2Config::PROFILE_HEVC_3D_MAIN;
++        if (!(hevc ? extractHEVCCSDInfo(&csd, view.data(), view.capacity())
++                   : extractCSDInfo(&csd, view.data(), view.capacity()))) {
+             ALOGE("Failed to extract CSD");
+             reportError(C2_CORRUPTED);
+             return;
+--- a/external/v4l2_codec2/v4l2/V4L2EncodeComponent.cpp
++++ b/external/v4l2_codec2/v4l2/V4L2EncodeComponent.cpp
+@@ -66,7 +66,8 @@
+     C2Config::profile_t outputProfile = mInterface->getOutputProfile();
+ 
+     // CSD only needs to be extracted when using an H.264 profile.
+-    mExtractCSD = isH264Profile(outputProfile);
++    mExtractCSD = isH264Profile(outputProfile) ||
++                  (outputProfile >= C2Config::PROFILE_HEVC_MAIN && outputProfile <= C2Config::PROFILE_HEVC_3D_MAIN);
+ 
+     std::optional<uint8_t> h264Level;
+     if (isH264Profile(outputProfile)) {
+--- a/device/samsung/gtactivexl/device.mk
++++ b/device/samsung/gtactivexl/device.mk
+@@ -246,6 +246,7 @@
+ # header removed and the output dmabuf synced in V4L2Encoder.
+ PRODUCT_VENDOR_PROPERTIES += \
+     ro.vendor.v4l2_codec2.encoder.supported.h264=true \
++    ro.vendor.v4l2_codec2.encoder.supported.hevc=true \
+     ro.vendor.v4l2_codec2.encoder.supported.vp8=true \
+     ro.vendor.v4l2_codec2.decoder.supported.h264=true \
+     ro.vendor.v4l2_codec2.decoder.supported.hevc=true \
+--- a/device/samsung/gtactivexl/configs/media/media_codecs_c2.xml
++++ b/device/samsung/gtactivexl/configs/media/media_codecs_c2.xml
+@@ -14,6 +14,15 @@
+            <Limit name="concurrent-instances" max="4" />
+            <Limit name="performance-point-1920x1080" range="30-30" />
+        </MediaCodec>
++       <MediaCodec name="c2.v4l2.hevc.encoder" type="video/hevc">
++           <Limit name="size" min="96x96" max="3840x2160" />
++           <Limit name="alignment" value="2x2" />
++           <Limit name="block-size" value="16x16" />
++           <Limit name="blocks-per-second" range="1-489600" />
++           <Limit name="bitrate" range="1-40000000" />
++           <Limit name="concurrent-instances" max="4" />
++           <Limit name="performance-point-1920x1080" range="30-30" />
++       </MediaCodec>
+        <MediaCodec name="c2.v4l2.vp8.encoder" type="video/x-vnd.on2.vp8">
+            <Limit name="size" min="96x96" max="1920x1088" />
+            <Limit name="alignment" value="2x2" />

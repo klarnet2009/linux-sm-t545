@@ -1,0 +1,200 @@
+--- a/v4l2/V4L2Decoder.cpp
++++ b/v4l2/V4L2Decoder.cpp
+@@ -8,7 +8,11 @@
+ 
+ #include <v4l2_codec2/v4l2/V4L2Decoder.h>
+ 
++#include <linux/dma-buf.h>
+ #include <stdint.h>
++#include <string.h>
++#include <sys/ioctl.h>
++#include <sys/mman.h>
+ 
+ #include <algorithm>
+ #include <vector>
+@@ -31,6 +35,10 @@
+ // Extra buffers for transmitting in the whole video pipeline.
+ constexpr size_t kNumExtraOutputBuffers = 4;
+ 
++// T545: session size until the first source change event. An unset size makes Venus start the
++// session at its maximum (4096x4096).
++const ui::Size kInitialInputSize(1280, 720);
++
+ bool waitForDRC(const C2ConstLinearBlock& input, std::optional<VideoCodec> codec) {
+     C2ReadView view = input.map().get();
+     const uint8_t* pos = view.data();
+@@ -64,6 +72,52 @@
+     return false;
+ }
+ 
++// T545: parameter sets are small, larger buffers are not checked.
++constexpr size_t kMaxCsdSize = 4096;
++
++// Returns true if |data| holds H.264/HEVC NAL units but no slice data (parameter sets only).
++bool isConfigOnly(const uint8_t* data, size_t size, VideoCodec codec) {
++    const bool hevc = codec == VideoCodec::HEVC;
++    std::unique_ptr<NalParser> parser;
++    if (hevc) {
++        parser = std::make_unique<HEVCNalParser>(data, size);
++    } else {
++        parser = std::make_unique<H264NalParser>(data, size);
++    }
++
++    bool found = false;
++    while (parser->locateNextNal()) {
++        if (parser->length() == 0) continue;
++        const uint8_t type = parser->type();
++        // Slice data: H.264 NAL types 1-5, HEVC NAL types 0-31.
++        if (hevc ? type < 32 : (type >= 1 && type <= 5)) return false;
++        found = true;
++    }
++    return found;
++}
++
++// Inserts |csd| in front of the |size| bytes at |offset| of the dmabuf |fd|.
++bool prependToDmabuf(int fd, size_t offset, size_t size, const std::vector<uint8_t>& csd) {
++    const size_t mapSize = offset + size + csd.size();
++    // Fails if the dmabuf is too small for the extra bytes.
++    void* map = mmap(nullptr, mapSize, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
++    if (map == MAP_FAILED) {
++        ALOGE("Failed to map input buffer for csd: %s", strerror(errno));
++        return false;
++    }
++
++    struct dma_buf_sync sync = {.flags = DMA_BUF_SYNC_START | DMA_BUF_SYNC_RW};
++    ioctl(fd, DMA_BUF_IOCTL_SYNC, &sync);
++    uint8_t* data = static_cast<uint8_t*>(map) + offset;
++    memmove(data + csd.size(), data, size);
++    memcpy(data, csd.data(), csd.size());
++    sync.flags = DMA_BUF_SYNC_END | DMA_BUF_SYNC_RW;
++    ioctl(fd, DMA_BUF_IOCTL_SYNC, &sync);
++
++    munmap(map, mapSize);
++    return true;
++}
++
+ }  // namespace
+ 
+ // static
+@@ -173,8 +227,12 @@
+         return false;
+     }
+     if (!setupInitialOutput()) {
+-        ALOGE("Unable to setup initial output");
+-        return false;
++        // T545: Venus rejects CAPTURE G_FMT until the first source change event. The output
++        // queue is then set up in changeResolution().
++        ALOGW("No initial output, waiting for the first resolution change");
++        mInitialEosBuffer = nullptr;
++        if (mOutputQueue->isStreaming()) mOutputQueue->streamoff();
++        if (mOutputQueue->allocatedBuffersCount() > 0) mOutputQueue->deallocateBuffers();
+     }
+ 
+     if (!mDevice->startPolling(mTaskRunner,
+@@ -202,7 +260,7 @@
+     }
+ 
+     // Setup the input format.
+-    auto format = mInputQueue->setFormat(inputPixelFormat, ui::Size(), inputBufferSize, 0);
++    auto format = mInputQueue->setFormat(inputPixelFormat, kInitialInputSize, inputBufferSize, 0);
+     if (!format) {
+         ALOGE("Failed to call IOCTL to set input format.");
+         return false;
+@@ -225,6 +283,10 @@
+     ALOGV("%s()", __func__);
+     ALOG_ASSERT(mTaskRunner->RunsTasksInCurrentSequence());
+ 
++    // T545: Venus has no CAPTURE format before the first source change event. Check this before
++    // S_FMT(CAPTURE), which would change the session size.
++    if (!getFormatInfo()) return false;
++
+     if (!setupMinimalOutputFormat()) {
+         ALOGE("Failed to set minimal resolution for initial output buffers");
+         return false;
+@@ -307,6 +369,9 @@
+     }
+ 
+     const ui::Size codedSize(format->fmt.pix_mp.width, format->fmt.pix_mp.height);
++    // T545: Venus S_FMT(CAPTURE) resets the crop that came with the source change event, so read
++    // it before setting the format.
++    const Rect visibleRect = getVisibleRect(codedSize);
+     if (!setupOutputFormat(codedSize, format->fmt.pix_mp.pixelformat)) {
+         return false;
+     }
+@@ -316,7 +381,7 @@
+         return false;
+     }
+     mCodedSize.set(adjustedFormat->fmt.pix_mp.width, adjustedFormat->fmt.pix_mp.height);
+-    mVisibleRect = getVisibleRect(mCodedSize);
++    mVisibleRect = visibleRect;
+ 
+     ALOGI("Need %zu output buffers. coded size: %s, visible rect: %s", *numOutputBuffers,
+           toString(mCodedSize).c_str(), toString(mVisibleRect).c_str());
+@@ -369,6 +434,37 @@
+     if (!mIsSecure && mInitialEosBuffer && !mPendingDRC)
+         mPendingDRC = waitForDRC(buffer->dmabuf, mCodec);
+ 
++    // T545: Venus firmware VIDEO.VE.5.0 turns an input buffer that holds parameter sets only (the
++    // csd buffers) into a dummy picture and waits for an output buffer for it. There is none
++    // before the first resolution change, so decoding never starts. Keep such buffers back and
++    // put their content in front of the next frame.
++    if (!mIsSecure && (mCodec == VideoCodec::H264 || mCodec == VideoCodec::HEVC)) {
++        if (buffer->size <= kMaxCsdSize) {
++            C2ReadView view = buffer->dmabuf.map().get();
++            if (view.error() == C2_OK && isConfigOnly(view.data(), view.capacity(), mCodec)) {
++                mPendingCsd.insert(mPendingCsd.end(), view.data(), view.data() + view.capacity());
++                mTaskRunner->PostTask(FROM_HERE,
++                                      ::base::BindOnce(std::move(decodeCb),
++                                                       VideoDecoder::DecodeStatus::kOk));
++                return;
++            }
++        }
++        if (!mPendingCsd.empty()) {
++            if (!prependToDmabuf(buffer->dmabuf.handle()->data[0], buffer->offset, buffer->size,
++                                 mPendingCsd)) {
++                mTaskRunner->PostTask(FROM_HERE,
++                                      ::base::BindOnce(std::move(decodeCb),
++                                                       VideoDecoder::DecodeStatus::kError));
++                onError();
++                return;
++            }
++            buffer = std::make_unique<ConstBitstreamBuffer>(buffer->id, buffer->dmabuf,
++                                                            buffer->offset,
++                                                            buffer->size + mPendingCsd.size());
++            mPendingCsd.clear();
++        }
++    }
++
+     mDecodeRequests.push(DecodeRequest(std::move(buffer), std::move(decodeCb)));
+     pumpDecodeRequest();
+ }
+@@ -430,6 +526,18 @@
+             // This is likely to happen in the event of that the first resolution
+             // change event wasn't dequeued before the drain request.
+             if (!mOutputQueue->isStreaming()) {
++                // T545: without the initial EOS buffer nothing can report the end of an empty
++                // stream, so finish the drain here when no input was ever queued.
++                // shortcut: a stream with input but no resolution change still waits; add a
++                // timeout if a client hangs on such a stream.
++                if (!mInitialEosBuffer && mNextInputBufferId == 0) {
++                    auto request = std::move(mDecodeRequests.front());
++                    mDecodeRequests.pop();
++                    mTaskRunner->PostTask(FROM_HERE,
++                                          ::base::BindOnce(std::move(request.decodeCb),
++                                                           VideoDecoder::DecodeStatus::kOk));
++                    return;
++                }
+                 ALOGV("Wait for output queue to start streaming");
+                 return;
+             }
+--- a/v4l2/include/v4l2_codec2/v4l2/V4L2Decoder.h
++++ b/v4l2/include/v4l2_codec2/v4l2/V4L2Decoder.h
+@@ -117,6 +117,8 @@
+     std::map<int32_t, DecodeCB> mPendingDecodeCbs;
+     // Marks that we need to wait for DRC before drain can complete.
+     bool mPendingDRC = false;
++    // T545: parameter sets kept back until the next frame, see decode().
++    std::vector<uint8_t> mPendingCsd;
+     // Holds information about secure playback, which won't allow decoder to
+     // access frames in order to provide extra meta information (like checking
+     // for pending DRC).

@@ -1,0 +1,76 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<!-- /vendor/etc/media_codecs_c2.xml (searched /product/etc, /odm/etc, /vendor/etc, /system/etc: first hit wins; the A17 image
+     ships none elsewhere). Limits are conservative SDM670 Venus (AR50) numbers; the component traits already rank c2.v4l2.* (0x80)
+     above c2.android.* (0x200), the XML only adds limits/performance points. Entries for components the V4L2 store does not offer
+     (ro.vendor.v4l2_codec2.*.supported.* unset, or no Venus node) are ignored. -->
+<MediaCodecs>
+   <Encoders>
+       <MediaCodec name="c2.v4l2.avc.encoder" type="video/avc">
+           <Limit name="size" min="96x96" max="3840x2160" />
+           <Limit name="alignment" value="2x2" />
+           <Limit name="block-size" value="16x16" />
+           <Limit name="blocks-per-second" range="1-489600" />
+           <Limit name="bitrate" range="1-40000000" />
+           <Limit name="concurrent-instances" max="4" />
+           <Limit name="performance-point-1920x1080" range="30-30" />
+       </MediaCodec>
+       <MediaCodec name="c2.v4l2.hevc.encoder" type="video/hevc">
+           <Limit name="size" min="96x96" max="3840x2160" />
+           <Limit name="alignment" value="2x2" />
+           <Limit name="block-size" value="16x16" />
+           <Limit name="blocks-per-second" range="1-489600" />
+           <Limit name="bitrate" range="1-40000000" />
+           <Limit name="concurrent-instances" max="4" />
+           <Limit name="performance-point-1920x1080" range="30-30" />
+       </MediaCodec>
+       <MediaCodec name="c2.v4l2.vp8.encoder" type="video/x-vnd.on2.vp8">
+           <Limit name="size" min="96x96" max="1920x1088" />
+           <Limit name="alignment" value="2x2" />
+           <Limit name="block-size" value="16x16" />
+           <Limit name="blocks-per-second" range="1-244800" />
+           <Limit name="bitrate" range="1-20000000" />
+           <Limit name="concurrent-instances" max="2" />
+       </MediaCodec>
+   </Encoders>
+   <Decoders>
+       <MediaCodec name="c2.v4l2.avc.decoder" type="video/avc" >
+           <Limit name="size" min="96x96" max="4096x2160" />
+           <Limit name="alignment" value="2x2" />
+           <Limit name="block-size" value="16x16" />
+           <Limit name="blocks-per-second" min="1" max="972000" />
+           <Limit name="bitrate" range="1-62500000" />
+           <Limit name="concurrent-instances" max="4" />
+           <Limit name="performance-point-3840x2160" range="30-30" />
+           <Feature name="adaptive-playback" />
+       </MediaCodec>
+       <MediaCodec name="c2.v4l2.hevc.decoder" type="video/hevc" >
+           <Limit name="size" min="96x96" max="4096x2160" />
+           <Limit name="alignment" value="2x2" />
+           <Limit name="block-size" value="16x16" />
+           <Limit name="blocks-per-second" min="1" max="972000" />
+           <Limit name="bitrate" range="1-62500000" />
+           <Limit name="concurrent-instances" max="4" />
+           <Limit name="performance-point-3840x2160" range="30-30" />
+           <Feature name="adaptive-playback" />
+       </MediaCodec>
+       <MediaCodec name="c2.v4l2.vp8.decoder" type="video/x-vnd.on2.vp8" >
+           <Limit name="size" min="96x96" max="4096x2160" />
+           <Limit name="alignment" value="2x2" />
+           <Limit name="block-size" value="16x16" />
+           <Limit name="blocks-per-second" min="1" max="972000" />
+           <Limit name="bitrate" range="1-62500000" />
+           <Limit name="concurrent-instances" max="4" />
+           <Feature name="adaptive-playback" />
+       </MediaCodec>
+       <MediaCodec name="c2.v4l2.vp9.decoder" type="video/x-vnd.on2.vp9" >
+           <Limit name="size" min="96x96" max="4096x2160" />
+           <Limit name="alignment" value="2x2" />
+           <Limit name="block-size" value="16x16" />
+           <Limit name="blocks-per-second" min="1" max="972000" />
+           <Limit name="bitrate" range="1-62500000" />
+           <Limit name="concurrent-instances" max="4" />
+           <Feature name="adaptive-playback" />
+       </MediaCodec>
+   </Decoders>
+</MediaCodecs>

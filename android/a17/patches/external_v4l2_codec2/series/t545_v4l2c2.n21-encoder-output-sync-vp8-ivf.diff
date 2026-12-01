@@ -1,0 +1,62 @@
+--- a/v4l2/V4L2Encoder.cpp
++++ b/v4l2/V4L2Encoder.cpp
+@@ -7,6 +7,10 @@
+ 
+ #include <v4l2_codec2/v4l2/V4L2Encoder.h>
+ 
++#include <linux/dma-buf.h>
++#include <string.h>
++#include <sys/ioctl.h>
++
+ #include <unistd.h>
+ 
+ #include <stdint.h>
+@@ -224,6 +228,7 @@
+     // Open the V4L2 device for encoding to the requested output format.
+     // TODO(dstaessens): Avoid conversion to VideoCodecProfile and use C2Config::profile_t directly.
+     uint32_t outputPixelFormat = V4L2Device::c2ProfileToV4L2PixFmt(outputProfile, false);
++    mIsVp8 = outputPixelFormat == V4L2_PIX_FMT_VP8;
+     if (!outputPixelFormat) {
+         ALOGE("Invalid output profile %s", profileToString(outputProfile));
+         return false;
+@@ -964,6 +969,29 @@
+ 
+     std::unique_ptr<BitstreamBuffer> bitstreamBuffer =
+             std::move(mOutputBuffers[buffer->bufferId()]);
++    // T545: videobuf2 keeps the output dmabuf mapped for the device and never syncs it (see the
++    // input sync in V4L2Decoder). Sync it for the CPU, or readers can see stale cached bytes
++    // instead of what Venus wrote, and a CPU write (VP8 below) could later overwrite a new frame.
++    const int fd = bitstreamBuffer->dmabuf->handle()->data[0];
++    const __u64 syncAccess = mIsVp8 ? DMA_BUF_SYNC_RW : DMA_BUF_SYNC_READ;
++    struct dma_buf_sync sync = {.flags = DMA_BUF_SYNC_START | syncAccess};
++    ioctl(fd, DMA_BUF_IOCTL_SYNC, &sync);
++    // T545: the Venus VP8 encoder (firmware VIDEO.VE.5.0) puts a 12 byte IVF frame header (frame
++    // size, 64 bit timestamp) in front of every frame and reports only the frame size as the
++    // payload, so the buffer holds 12 bytes more than bytesused says. Android expects the bare
++    // VP8 frame: with the header no decoder accepts the stream. Remove it when the size field
++    // matches.
++    if (mIsVp8 && encodedDataSize > 0) {
++        C2WriteView view = bitstreamBuffer->dmabuf->map().get();
++        if (view.error() == C2_OK && view.size() >= encodedDataSize + 12) {
++            uint8_t* data = view.data();
++            const uint32_t frameSize = data[0] | (data[1] << 8) | (data[2] << 16) |
++                                       (static_cast<uint32_t>(data[3]) << 24);
++            if (frameSize == encodedDataSize) memmove(data, data + 12, frameSize);
++        }
++    }
++    sync.flags = DMA_BUF_SYNC_END | syncAccess;
++    ioctl(fd, DMA_BUF_IOCTL_SYNC, &sync);
+     if (encodedDataSize > 0) {
+         if (!mInjectParamsBeforeIDR) {
+             // No need to inject SPS or PPS before IDR frames, we can just return the buffer as-is.
+--- a/v4l2/include/v4l2_codec2/v4l2/V4L2Encoder.h
++++ b/v4l2/include/v4l2_codec2/v4l2/V4L2Encoder.h
+@@ -161,6 +161,8 @@
+     uint32_t mKeyFrameCounter = 0;
+ 
+     // Whether we need to manually cache and prepend SPS and PPS to IDR frames.
++    // T545: the output is VP8 and needs the IVF frame header removed, see dequeueOutputBuffer().
++    bool mIsVp8 = false;
+     bool mInjectParamsBeforeIDR = false;
+     // t545: drain without V4L2_ENC_CMD_STOP (see handleDrainRequest): timestamp of the last queued input frame and of the
+     // last encoded output, in microseconds.

@@ -1,0 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+# SM-T545: the kernel has no ashmem, memfd answers the ashmem ioctls and libcutils probes it with fcntl (memfd_create and
+# ftruncate are already in the default policy)
+fcntl: 1
+# the first V4L2 encode died with SIGSYS on eventfd2 without it
+eventfd2: 1

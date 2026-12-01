@@ -1,0 +1,24 @@
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<!-- The HALs of this build install their own VINTF fragments; this file sets the vendor FCM level and declares the HIDL camera
+     provider (its module installs no fragment: without the entry hwservicemanager refused the registration). -->
+<manifest version="2.0" type="device" target-level="7">
+    <hal format="hidl">
+        <name>android.hardware.camera.provider</name>
+        <transport>hwbinder</transport>
+        <fqname>@2.4::ICameraProvider/legacy/0</fqname>
+    </hal>
+    <!-- AOSP OMX service (media.codec, 32-bit, no OMX components): CCodec creates every encoder input surface (screenrecord,
+         MediaRecorder surface source) through IOmx::createInputSurface. Without this entry hwservicemanager refused the
+         registration and each surface encode crashed (SIGSEGV in CCodec::createInputSurface). FCM 7 still lists the HAL. -->
+    <hal format="hidl">
+        <name>android.hardware.nfc</name>
+        <transport>hwbinder</transport>
+        <fqname>@1.2::INfc/default</fqname>
+    </hal>
+    <hal format="hidl">
+        <name>android.hardware.media.omx</name>
+        <transport>hwbinder</transport>
+        <fqname>@1.0::IOmx/default</fqname>
+        <fqname>@1.0::IOmxStore/default</fqname>
+    </hal>
+</manifest>

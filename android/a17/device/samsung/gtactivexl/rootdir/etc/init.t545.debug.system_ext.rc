@@ -1,0 +1,7 @@
+# SPDX-License-Identifier: Apache-2.0
+# SM-T545 development builds only (device.mk skips this file when T545_RELEASE=true)
+
+# adbd as root from the start (debuggable build): "adb root" would need a whole USB rebind
+# (unconditional: this build runs with ro.debuggable=0, adbd still honours service.adb.root here)
+on boot
+    setprop service.adb.root 1

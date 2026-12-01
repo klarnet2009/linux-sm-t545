@@ -1,0 +1,33 @@
+# SPDX-License-Identifier: Apache-2.0
+# vfat firmware partitions mounted with context= (fstab.qcom): apnhlos (/vendor/firmware/apnhlos), modem (/vendor/firmware/modem)
+type firmware_file, fs_type, contextmount_type;
+# /vendor/firmware: GPU microcode, ICP/Bluetooth/ath10k files the kernel loads (through /dev/t545fw links)
+type vendor_firmware_file, file_type, vendor_file_type;
+
+# /dev/t545fw: firmware_class.path directory built by t545-setup.sh (copies + links into the two above)
+type t545_fw_file, file_type;
+# /dev/t545hrpc: hexagonrpcd root for the ADSP sensor hub (links to the registry, sensor configs, DSP skel libs)
+type t545_hrpc_file, file_type;
+# persist partition (/mnt/vendor/persist, read-only): sensor registry. Labels already on disk, only the type must exist.
+type sensors_persist_file, file_type;
+# cache partition (/mnt/vendor/t545cache): bring-up logs, MSS start marker
+type t545_cache_file, file_type;
+
+# /dev/fastrpc-* (FastRPC to the ADSP), as the Qualcomm vendor policies name it
+type xdsp_device, dev_type;
+# EFS partitions modemst1/modemst2/fsg/fsc, read once by t545-setup.sh modem for rmtfs
+type t545_efs_block_device, dev_type;
+
+# sysfs
+type sysfs_backlight, sysfs_type, fs_type;
+type sysfs_remoteproc, sysfs_type, fs_type;
+type sysfs_firmware_class, sysfs_type, fs_type;
+type sysfs_v4l2, sysfs_type, fs_type;
+type sysfs_dt_compatible, sysfs_type, fs_type;
+type sysfs_t545_rmtfs, sysfs_type, fs_type;
+
+# /proc/sys/kernel/printk (vendor_init: console log level)
+type proc_printk, proc_type, fs_type;
+
+# /dev/qcom_rmtfs_mem1: the modem's EFS shared memory (t545-rmtfs)
+type t545_rmtfs_device, dev_type;

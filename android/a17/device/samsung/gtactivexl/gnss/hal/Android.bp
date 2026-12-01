@@ -1,0 +1,26 @@
+// SPDX-License-Identifier: Apache-2.0
+// T545: GNSS HAL that talks QMI LOC to the modem over QRTR (no stock daemons, no kernel change).
+cc_binary {
+    name: "android.hardware.gnss-service.t545",
+    relative_install_path: "hw",
+    vendor: true,
+    init_rc: ["android.hardware.gnss-service.t545.rc"],
+    vintf_fragments: ["android.hardware.gnss-service.t545.xml"],
+    cflags: [
+        "-Wall",
+        "-Wextra",
+        "-Werror",
+    ],
+    defaults: ["gnss_use_latest_hal_aidl_ndk_shared"],
+    shared_libs: [
+        "libbase",
+        "libbinder_ndk",
+        "liblog",
+        "libutils",
+    ],
+    srcs: [
+        "Gnss.cpp",
+        "QmiLoc.cpp",
+        "service.cpp",
+    ],
+}

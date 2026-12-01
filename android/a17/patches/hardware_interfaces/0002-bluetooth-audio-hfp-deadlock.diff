@@ -1,0 +1,128 @@
+diff --git a/audio/aidl/default/bluetooth/StreamBluetooth.cpp b/audio/aidl/default/bluetooth/StreamBluetooth.cpp
+index 782c51c..dc685ba 100644
+--- a/audio/aidl/default/bluetooth/StreamBluetooth.cpp
++++ b/audio/aidl/default/bluetooth/StreamBluetooth.cpp
+@@ -20,6 +20,7 @@
+ #define LOG_TAG "AHAL_StreamBluetooth"
+ #include <Log.h>
+ #include <Utils.h>
++#include <android-base/properties.h>
+ #include <audio_utils/clock.h>
+ 
+ #include "core-impl/StreamBluetooth.h"
+@@ -154,29 +155,37 @@ StreamBluetooth::~StreamBluetooth() {
+ 
+ ::android::status_t StreamBluetooth::transfer(void* buffer, size_t frameCount,
+                                               size_t* actualFrameCount, int32_t* latencyMs) {
+-    std::lock_guard guard(mLock);
+-    if (!mEnabled) {
+-        *actualFrameCount = frameCount;
+-        *latencyMs = kBluetoothDefaultRemoteDelayMs;
+-        usleep((float)(frameCount * 1000000) / (float)getContext().getSampleRate());
+-        return ::android::OK;
+-    }
+-    *actualFrameCount = 0;
+-    *latencyMs = StreamDescriptor::LATENCY_UNKNOWN;
+-    if (mBtDeviceProxy == nullptr || !mBtDeviceProxy->start()) {
+-        // The BT session is turned down.
+-        return ::android::OK;
++    std::shared_ptr<::android::bluetooth::audio::aidl::BluetoothAudioPort> proxy;
++    {
++        std::lock_guard guard(mLock);
++        if (!mEnabled) {
++            *actualFrameCount = frameCount;
++            *latencyMs = kBluetoothDefaultRemoteDelayMs;
++            usleep((float)(frameCount * 1000000) / (float)getContext().getSampleRate());
++            return ::android::OK;
++        }
++        *actualFrameCount = 0;
++        *latencyMs = StreamDescriptor::LATENCY_UNKNOWN;
++        if (mBtDeviceProxy == nullptr || !mBtDeviceProxy->start()) {
++            // The BT session is turned down.
++            return ::android::OK;
++        }
++        proxy = mBtDeviceProxy;
+     }
+     *latencyMs = 0;
++    // The FMQ write/read below waits up to 1 s per call when the BT side stops draining (e.g. the HFP encoding session after
++    // SCO is torn down at the end of a call). Holding mLock across it starved standby()/setConnectedDevices() on binder
++    // threads and audioserver aborted on TimeCheck (setPhoneState). Do the transfer on a proxy copy without the lock.
+     const size_t bytesToTransfer = frameCount * mFrameSizeBytes;
+-    const size_t bytesTransferred = mIsInput ? mBtDeviceProxy->readData(buffer, bytesToTransfer)
+-                                             : mBtDeviceProxy->writeData(buffer, bytesToTransfer);
++    const size_t bytesTransferred = mIsInput ? proxy->readData(buffer, bytesToTransfer)
++                                             : proxy->writeData(buffer, bytesToTransfer);
+     *actualFrameCount = bytesTransferred / mFrameSizeBytes;
+ 
++    std::lock_guard guard(mLock);
+     const int64_t decimPresentationPosition =
+             getContext().getFrameCount() / getContext().getSampleRate();
+     if (decimPresentationPosition != mDecimPresentationPosition) {
+-        if (!mBtDeviceProxy->getPresentationPosition(mActualPresentationPosition)) {
++        if (!proxy->getPresentationPosition(mActualPresentationPosition)) {
+             mActualPresentationPosition.remoteDeviceAudioDelayNanos =
+                     kBluetoothDefaultRemoteDelayMs * NANOS_PER_MILLISECOND;
+             LOG(WARNING) << __func__
+@@ -300,18 +309,23 @@ ndk::ScopedAStatus StreamBluetooth::bluetoothParametersUpdated() {
+     Bluetooth::ScoConfig scoConfig;
+     auto btHfp = mBluetoothHfp.lock();
+     hasScoParam = btHfp != nullptr && btHfp->setScoConfig({}, &scoConfig).isOk();
++    // With bluetooth.sco.managed_by_audio the framework never sends BT_SCO=on (AudioDeviceBroker::setBluetoothScoOn),
++    // so the HFP output must not be gated on ScoConfig.isEnabled, or the downlink stays DISABLED and sends silence.
++    static const bool kScoManagedByAudio =
++            ::android::base::GetBoolProperty("bluetooth.sco.managed_by_audio", false);
++    const bool enableSco = hasScoParam && (kScoManagedByAudio || scoConfig.isEnabled.value().value);
+     std::lock_guard guard(mLock);
+     if (mBtDeviceProxy != nullptr) {
+         if ((hasA2dpParam && mBtDeviceProxy->isA2dp() && !applyParam(mBtDeviceProxy, enableA2dp)) ||
+             (hasLeParam && mBtDeviceProxy->isLeAudio() && !applyParam(mBtDeviceProxy, enableLe)) ||
+             (hasScoParam && mBtDeviceProxy->isHfp() &&
+-             !applyParam(mBtDeviceProxy, scoConfig.isEnabled.value().value))) {
++             !applyParam(mBtDeviceProxy, enableSco))) {
+             LOG(DEBUG) << __func__ << ": applyParam failed";
+             return ndk::ScopedAStatus::fromExceptionCode(EX_UNSUPPORTED_OPERATION);
+         }
+         mEnabled = (mBtDeviceProxy->isA2dp() && enableA2dp) ||
+                    (mBtDeviceProxy->isLeAudio() && enableLe) ||
+-                   (mBtDeviceProxy->isHfp() && scoConfig.isEnabled.value().value);
++                   (mBtDeviceProxy->isHfp() && enableSco);
+         LOG(INFO) << __func__ << ": mEnabled: " << mEnabled;
+     }
+     return ndk::ScopedAStatus::ok();
+diff --git a/bluetooth/audio/utils/aidl_session/BluetoothAudioSession.cpp b/bluetooth/audio/utils/aidl_session/BluetoothAudioSession.cpp
+index 6347a1f..e08a354 100644
+--- a/bluetooth/audio/utils/aidl_session/BluetoothAudioSession.cpp
++++ b/bluetooth/audio/utils/aidl_session/BluetoothAudioSession.cpp
+@@ -45,6 +45,11 @@ namespace bluetooth {
+ namespace audio {
+ 
+ static constexpr int kFmqSendTimeoutMs = 1000;     // 1000 ms timeout for sending
++// The HFP software encoding queue is drained by the SCO packet clock (one packet per 7.5 ms). After SCO is torn down the
++// BT stack stops draining it while the HAL output stream is still started, and every write waited the full 1 s budget:
++// AudioFlinger then needed ~1 s per queued patch/standby op on that output and setPhoneState passed its TimeCheck
++// deadline (audioserver abort). 100 ms still tolerates ~13 missed SCO intervals of scheduling jitter.
++static constexpr int kFmqSendTimeoutHfpMs = 100;
+ static constexpr int kFmqReceiveTimeoutMs = 1000;  // 1000 ms timeout for receiving
+ static constexpr int kWritePollMs = 1;             // polled non-blocking interval
+ static constexpr int kReadPollMs = 1;              // polled non-blocking interval
+@@ -743,7 +748,10 @@ size_t BluetoothAudioSession::OutWritePcmData(const void* buffer, size_t bytes)
+         return HandleSoftwareOffloadA2dpOutData(buffer, bytes);
+     } else {
+         size_t total_written = 0;
+-        int timeout_ms = kFmqSendTimeoutMs;
++        const int send_timeout_ms = session_type_ == SessionType::HFP_SOFTWARE_ENCODING_DATAPATH
++                                            ? kFmqSendTimeoutHfpMs
++                                            : kFmqSendTimeoutMs;
++        int timeout_ms = send_timeout_ms;
+         int poll_ms = com::android::btaudio::hal::flags::extend_thread_poll_time()
+                               ? kWritePollExtendedMs
+                               : kWritePollMs;
+@@ -771,7 +779,7 @@ size_t BluetoothAudioSession::OutWritePcmData(const void* buffer, size_t bytes)
+                 timeout_ms -= poll_ms;
+             } else {
+                 LOG(DEBUG) << "Data " << total_written << "/" << bytes << " overflow "
+-                           << (kFmqSendTimeoutMs - timeout_ms) << " ms";
++                           << (send_timeout_ms - timeout_ms) << " ms";
+                 return total_written;
+             }
+         } while (total_written < bytes);

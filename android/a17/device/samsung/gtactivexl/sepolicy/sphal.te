@@ -1,0 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+# minigbm mapper / Mesa loaded into graphics clients
+# isolated apps may read only isolated_compute_allowed property types (sepolicy_tests)
+get_prop({ gpu_sphal_domain -isolated_app_all }, vendor_gpu_prop)
+# libdrm drmGetDevices stats /dev/dri/card*; Mesa uses the render node
+dontaudit gpu_sphal_domain graphics_device:chr_file getattr;

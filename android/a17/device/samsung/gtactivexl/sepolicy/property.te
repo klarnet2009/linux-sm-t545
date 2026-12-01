@@ -1,0 +1,5 @@
+# SPDX-License-Identifier: Apache-2.0
+# options read by the minigbm mapper and Mesa inside every graphics client (sphal)
+vendor_public_prop(vendor_gpu_prop)
+# t545-setup.sh -> init.qcom.rc triggers (proposed: vendor.t545.sensors_restart=1 restarts the multihal)
+vendor_internal_prop(vendor_t545_prop)

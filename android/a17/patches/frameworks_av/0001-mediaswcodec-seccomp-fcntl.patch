@@ -1,0 +1,25 @@
+diff --git a/services/mediacodec/seccomp_policy/mediaswcodec-arm.policy b/services/mediacodec/seccomp_policy/mediaswcodec-arm.policy
+index d6fe649..d6fd3c7 100644
+--- a/services/mediacodec/seccomp_policy/mediaswcodec-arm.policy
++++ b/services/mediacodec/seccomp_policy/mediaswcodec-arm.policy
+@@ -23,6 +23,8 @@ mmap2: arg2 in ~PROT_EXEC || arg2 in ~PROT_WRITE
+ memfd_create: 1
+ fsetxattr: 1
+ ftruncate: 1
++fcntl64: 1
++fcntl: 1
+ ftruncate64: 1
+ 
+ # mremap: Ensure |flags| are (MREMAP_MAYMOVE | MREMAP_FIXED) TODO: Once minijail
+diff --git a/services/mediacodec/seccomp_policy/mediaswcodec-arm64.policy b/services/mediacodec/seccomp_policy/mediaswcodec-arm64.policy
+index 02cec1a..6a724d2 100644
+--- a/services/mediacodec/seccomp_policy/mediaswcodec-arm64.policy
++++ b/services/mediacodec/seccomp_policy/mediaswcodec-arm64.policy
+@@ -28,6 +28,7 @@ fstatfs: 1
+ memfd_create: 1
+ fsetxattr: 1
+ ftruncate: 1
++fcntl: 1
+ 
+ # mremap: Ensure |flags| are (MREMAP_MAYMOVE | MREMAP_FIXED) TODO: Once minijail
+ # parser support for '<' is in this needs to be modified to also prevent

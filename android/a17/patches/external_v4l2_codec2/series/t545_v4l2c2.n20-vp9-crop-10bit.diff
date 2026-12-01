@@ -1,0 +1,121 @@
+--- a/v4l2/V4L2Decoder.cpp
++++ b/v4l2/V4L2Decoder.cpp
+@@ -21,6 +21,7 @@
+ #include <base/files/scoped_file.h>
+ #include <base/memory/ptr_util.h>
+ #include <log/log.h>
++#include <media/stagefright/foundation/ABitReader.h>
+ #include <utils/Trace.h>
+ 
+ #include <v4l2_codec2/common/Common.h>
+@@ -72,6 +73,34 @@
+     return false;
+ }
+ 
++// T545: returns the frame size from a VP9 key frame (uncompressed header), or an empty size.
++ui::Size parseVp9KeyFrameSize(const uint8_t* data, size_t size) {
++    ABitReader br(data, size);
++    uint32_t v, profile, high;
++    if (!br.getBitsGraceful(2, &v) || v != 2) return ui::Size();
++    if (!br.getBitsGraceful(1, &profile) || !br.getBitsGraceful(1, &high)) return ui::Size();
++    profile |= high << 1;
++    if (profile == 3 && !br.getBitsGraceful(1, &v)) return ui::Size();
++    // show_existing_frame, then frame_type (0 = key frame)
++    if (!br.getBitsGraceful(1, &v) || v) return ui::Size();
++    if (!br.getBitsGraceful(1, &v) || v) return ui::Size();
++    // show_frame, error_resilient_mode, sync code
++    if (!br.getBitsGraceful(2, &v) || !br.getBitsGraceful(24, &v) || v != 0x498342)
++        return ui::Size();
++    if (profile >= 2 && !br.getBitsGraceful(1, &v)) return ui::Size();
++    uint32_t colorSpace;
++    if (!br.getBitsGraceful(3, &colorSpace)) return ui::Size();
++    if (colorSpace != 7) {
++        if (!br.getBitsGraceful(1, &v)) return ui::Size();
++        if ((profile & 1) && !br.getBitsGraceful(3, &v)) return ui::Size();
++    } else if ((profile & 1) && !br.getBitsGraceful(1, &v)) {
++        return ui::Size();
++    }
++    uint32_t width, height;
++    if (!br.getBitsGraceful(16, &width) || !br.getBitsGraceful(16, &height)) return ui::Size();
++    return ui::Size(width + 1, height + 1);
++}
++
+ // T545: parameter sets are small, larger buffers are not checked.
+ constexpr size_t kMaxCsdSize = 4096;
+ 
+@@ -367,7 +396,16 @@
+     const ui::Size codedSize(format->fmt.pix_mp.width, format->fmt.pix_mp.height);
+     // T545: Venus S_FMT(CAPTURE) resets the crop that came with the source change event, so read
+     // it before setting the format.
+-    const Rect visibleRect = getVisibleRect(codedSize);
++    Rect visibleRect = getVisibleRect(codedSize);
++    // T545: for VP9 the firmware reports the size rounded up to 8 and no crop, which shows
++    // padding rows. Take the frame size from the last key frame header when it fits.
++    if (mKeyFrameSize.width > 0 && mKeyFrameSize.height > 0 &&
++        mKeyFrameSize.width <= visibleRect.getWidth() &&
++        mKeyFrameSize.height <= visibleRect.getHeight() &&
++        visibleRect.getWidth() - mKeyFrameSize.width < 16 &&
++        visibleRect.getHeight() - mKeyFrameSize.height < 16) {
++        visibleRect = Rect(mKeyFrameSize.width, mKeyFrameSize.height);
++    }
+     if (!setupOutputFormat(codedSize, format->fmt.pix_mp.pixelformat)) {
+         return false;
+     }
+@@ -430,6 +468,15 @@
+     if (!mIsSecure && mInitialEosBuffer && !mPendingDRC)
+         mPendingDRC = waitForDRC(buffer->dmabuf, mCodec);
+ 
++    // T545: Venus reports no crop for VP9, see startOutputQueue().
++    if (!mIsSecure && mCodec == VideoCodec::VP9) {
++        C2ReadView view = buffer->dmabuf.map().get();
++        if (view.error() == C2_OK) {
++            const ui::Size size = parseVp9KeyFrameSize(view.data(), view.capacity());
++            if (size.isValid() && !size.isEmpty()) mKeyFrameSize = size;
++        }
++    }
++
+     // T545: Venus firmware VIDEO.VE.5.0 turns an input buffer that holds parameter sets only (the
+     // csd buffers) into a dummy picture and waits for an output buffer for it. There is none
+     // before the first resolution change, so decoding never starts. Keep such buffers back and
+@@ -888,7 +935,8 @@
+ }
+ 
+ bool V4L2Decoder::setupOutputFormat(const ui::Size& size, const uint32_t requestedpixfmt) {
+-    if (requestedpixfmt != 0) {
++    // T545: gralloc (minigbm msm) has no P010, so take NV12 from Venus for 10-bit streams too.
++    if (requestedpixfmt != 0 && requestedpixfmt != V4L2_PIX_FMT_P010) {
+         if (std::find(kSupportedOutputFourccs.begin(), kSupportedOutputFourccs.end(),
+                       requestedpixfmt) != kSupportedOutputFourccs.end()) {
+             if (mOutputQueue->setFormat(requestedpixfmt, size, 0) != std::nullopt) {
+@@ -907,6 +955,7 @@
+             continue;
+         }
+ 
++        if (pixfmt == V4L2_PIX_FMT_P010) continue;
+         if (mOutputQueue->setFormat(pixfmt, size, 0) != std::nullopt) {
+             return true;
+         }
+--- a/v4l2/include/v4l2_codec2/v4l2/V4L2Decoder.h
++++ b/v4l2/include/v4l2_codec2/v4l2/V4L2Decoder.h
+@@ -117,6 +117,8 @@
+     std::map<int32_t, DecodeCB> mPendingDecodeCbs;
+     // Marks that we need to wait for DRC before drain can complete.
+     bool mPendingDRC = false;
++    // T545: frame size of the last VP9 key frame, see startOutputQueue().
++    ui::Size mKeyFrameSize;
+     // T545: parameter sets kept back until the next frame, see decode().
+     std::vector<uint8_t> mPendingCsd;
+     // Holds information about secure playback, which won't allow decoder to
+--- a/components/DecodeInterface.cpp
++++ b/components/DecodeInterface.cpp
+@@ -125,6 +125,10 @@
+ 
+     std::vector<uint32_t> profiles;
+     for (const auto& supportedProfile : caps.supportedProfiles) {
++        // T545: only 8-bit 4:2:0 output exists here (no P010 in gralloc), so do not advertise
++        // the other VP9 profiles; the software decoder covers them.
++        if (*mVideoCodec == VideoCodec::VP9 && supportedProfile.profile != C2Config::PROFILE_VP9_0)
++            continue;
+         if (isValidProfileForCodec(mVideoCodec.value(), supportedProfile.profile)) {
+             profiles.push_back(static_cast<uint32_t>(supportedProfile.profile));
+             maxSize.setWidth(std::max(maxSize.width, supportedProfile.max_resolution.width));

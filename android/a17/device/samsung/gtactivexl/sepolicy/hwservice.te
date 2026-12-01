@@ -1,0 +1,3 @@
+# SPDX-License-Identifier: Apache-2.0
+type nxpnfc_hwservice, hwservice_manager_type, vendor_hwservice_type;
+type nxpese_hwservice, hwservice_manager_type, vendor_hwservice_type;

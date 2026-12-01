@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: Apache-2.0
+# firmware_class.path=/dev/t545fw: copies and links into /vendor/firmware and the vfat firmware partitions
+allow kernel { t545_fw_file vendor_firmware_file firmware_file }:file r_file_perms;
+allow kernel { t545_fw_file vendor_firmware_file firmware_file }:system firmware_load;
+allow kernel { t545_fw_file vendor_firmware_file firmware_file }:dir search;
+# /mnt/vendor (mnt_vendor_file) is neverallowed for the kernel (coredomain): the vfat firmware partitions are mounted below
+# /vendor/firmware since A17N36
+allow kernel t545_fw_file:lnk_file read;
+
+# kdevtmpfs creates nodes in /dev before ueventd labels them
+dontaudit kernel device:dir { add_name remove_name write };
+dontaudit kernel device:{ chr_file blk_file } { create setattr unlink };

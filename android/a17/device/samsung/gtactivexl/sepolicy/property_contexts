@@ -1,0 +1,5 @@
+# SPDX-License-Identifier: Apache-2.0
+vendor.minigbm.         u:object_r:vendor_gpu_prop:s0
+vendor.mesa.            u:object_r:vendor_gpu_prop:s0
+vendor.hwc.drm.         u:object_r:vendor_default_prop:s0
+vendor.t545.            u:object_r:vendor_t545_prop:s0

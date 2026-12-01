@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<!-- SM-T545 primary module for the AIDL default HAL (com.android.hardware.audio): its primary streams open ALSA card 0 device 0
+     unless the device address names "CARD_<c>_DEV_<d>". Routes are set by "t545-setup.sh adsp" (as on the A16 image):
+       MultiMedia1 = pcm C0D0p -> SECONDARY_MI2S_RX -> two CS35L41 (speaker)
+       MultiMedia2 = pcm C0D2c <- INT3_MI2S_TX <- DEC1 <- AMIC1 (main mic; capture on MultiMedia1 would drop the speaker route)
+     The q6 back ends run at 48 kHz; the mic back end takes mono only (2 channels: hw_params EINVAL). -->
+<module name="primary" halVersion="3.0">
+    <attachedDevices>
+        <item>Speaker</item>
+        <item>Built-In Mic</item>
+    </attachedDevices>
+    <defaultOutputDevice>Speaker</defaultOutputDevice>
+    <mixPorts>
+        <mixPort name="primary output" role="source" flags="AUDIO_OUTPUT_FLAG_PRIMARY">
+            <profile name="" format="AUDIO_FORMAT_PCM_16_BIT"
+                     samplingRates="48000" channelMasks="AUDIO_CHANNEL_OUT_STEREO"/>
+        </mixPort>
+        <mixPort name="primary input" role="sink">
+            <profile name="" format="AUDIO_FORMAT_PCM_16_BIT"
+                     samplingRates="48000" channelMasks="AUDIO_CHANNEL_IN_MONO"/>
+        </mixPort>
+    </mixPorts>
+    <devicePorts>
+        <devicePort tagName="Speaker" type="AUDIO_DEVICE_OUT_SPEAKER" role="sink">
+        </devicePort>
+        <devicePort tagName="Wired Headset" type="AUDIO_DEVICE_OUT_WIRED_HEADSET" role="sink">
+        </devicePort>
+        <devicePort tagName="Wired Headphones" type="AUDIO_DEVICE_OUT_WIRED_HEADPHONE" role="sink">
+        </devicePort>
+        <devicePort tagName="Built-In Mic" type="AUDIO_DEVICE_IN_BUILTIN_MIC" role="source" address="CARD_0_DEV_2">
+        </devicePort>
+    </devicePorts>
+    <routes>
+        <route type="mix" sink="Speaker" sources="primary output"/>
+        <route type="mix" sink="Wired Headset" sources="primary output"/>
+        <route type="mix" sink="Wired Headphones" sources="primary output"/>
+        <route type="mix" sink="primary input" sources="Built-In Mic"/>
+    </routes>
+</module>

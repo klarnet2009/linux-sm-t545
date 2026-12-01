@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<resources>
+    <!-- No wallpaper zoom-out behind the notification shade: the zoomed (scaled) wallpaper layer fits no DPU plane without a
+         scaler (atomic test -ERANGE), drm_hwcomposer then composed every shade frame on the GPU (all 4 layers CLIENT). -->
+    <item name="config_wallpaperMaxScale" format="float" type="dimen">1</item>
+    <!-- USB state from the UDC sysfs node (/sys/class/udc/a600000.dwc3/state) instead of android_usb uevents: the kernel's
+         android_usb stand-in sends none, so UsbDeviceManager missed every function switch and did not restart MtpService on
+         the second switch to file transfer (A17N38). -->
+    <bool name="config_enableUdcSysfsUsbStateUpdate">true</bool>
+</resources>

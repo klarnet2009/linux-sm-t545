@@ -1,0 +1,7 @@
+# SPDX-License-Identifier: Apache-2.0
+# NXP pn8x HAL: registers vendor.nxp.nxpnfc::INxpNfc
+add_hwservice(hal_nfc_default, nxpnfc_hwservice)
+# /data/vendor/nfc config/state files (exist as vendor_data_file; no relabel of /data/vendor in this draft)
+allow hal_nfc_default vendor_data_file:file rw_file_perms;
+# the pn8x HAL looks up the eSE service (none on this board): lookup only
+allow hal_nfc_default nxpese_hwservice:hwservice_manager find;

@@ -1,0 +1,3 @@
+# SPDX-License-Identifier: Apache-2.0
+# SurfaceFlinger probes vendor.display.vds_allow_hwc (unset here, so the vendor_default_prop area); coredomain may not read it
+dontaudit surfaceflinger vendor_default_prop:file r_file_perms;

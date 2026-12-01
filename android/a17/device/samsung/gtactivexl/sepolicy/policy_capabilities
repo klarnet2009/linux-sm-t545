@@ -1,0 +1,5 @@
+# SPDX-License-Identifier: Apache-2.0
+# memfds labeled with their creator (class memfd_file) instead of tmpfs: ashmem is memfd on this kernel (6.19 has the cap)
+starting_at_board_api(202604, `
+  policycap memfd_class;
+')

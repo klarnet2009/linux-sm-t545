@@ -1,0 +1,94 @@
+--- a/v4l2/V4L2Decoder.cpp
++++ b/v4l2/V4L2Decoder.cpp
+@@ -101,6 +101,31 @@
+     return ui::Size(width + 1, height + 1);
+ }
+ 
++// T545: checks a VP8 frame header (RFC 6386 section 9.1). Venus firmware VIDEO.VE.5.0 does not
++// stop on a bad frame tag ("VenusVfwVP8DecodeFrameTag: error in parsing CCE_RESULT"): it reports
++// a 96x96 stream and, once decoding continues, CPUs stop responding and the tablet resets. Such
++// input must never reach the firmware. Sets |keyFrameSize| for a key frame.
++bool isValidVp8Frame(const uint8_t* data, size_t size, bool* isKeyFrame, ui::Size* keyFrameSize) {
++    if (size < 3) return false;
++    const uint32_t tag = data[0] | (data[1] << 8) | (data[2] << 16);
++    *isKeyFrame = (tag & 1) == 0;
++    const uint32_t version = (tag >> 1) & 7;
++    const uint32_t firstPartSize = tag >> 5;
++    const size_t headerSize = *isKeyFrame ? 10 : 3;
++    if (version > 3 || size < headerSize || firstPartSize == 0 ||
++        firstPartSize > size - headerSize)
++        return false;
++    if (!*isKeyFrame) return true;
++
++    if (data[3] != 0x9d || data[4] != 0x01 || data[5] != 0x2a) return false;
++    const int32_t width = (data[6] | (data[7] << 8)) & 0x3fff;
++    const int32_t height = (data[8] | (data[9] << 8)) & 0x3fff;
++    // Size limits of the Venus decoder (VIDIOC_ENUM_FRAMESIZES: 96x96 to 4096x4096).
++    if (width < 96 || height < 96 || width > 4096 || height > 4096) return false;
++    *keyFrameSize = ui::Size(width, height);
++    return true;
++}
++
+ // T545: parameter sets are small, larger buffers are not checked.
+ constexpr size_t kMaxCsdSize = 4096;
+ 
+@@ -397,8 +422,8 @@
+     // T545: Venus S_FMT(CAPTURE) resets the crop that came with the source change event, so read
+     // it before setting the format.
+     Rect visibleRect = getVisibleRect(codedSize);
+-    // T545: for VP9 the firmware reports the size rounded up to 8 and no crop, which shows
+-    // padding rows. Take the frame size from the last key frame header when it fits.
++    // T545: for VP8/VP9 the firmware reports the size rounded up to 8 or 16 and no crop, which
++    // shows padding rows. Take the frame size from the last key frame header when it fits.
+     if (mKeyFrameSize.width > 0 && mKeyFrameSize.height > 0 &&
+         mKeyFrameSize.width <= visibleRect.getWidth() &&
+         mKeyFrameSize.height <= visibleRect.getHeight() &&
+@@ -468,6 +493,25 @@
+     if (!mIsSecure && mInitialEosBuffer && !mPendingDRC)
+         mPendingDRC = waitForDRC(buffer->dmabuf, mCodec);
+ 
++    // T545: reject VP8 input that would take the firmware down, see isValidVp8Frame(). A stream
++    // must also start with a key frame (again after a flush).
++    if (mCodec == VideoCodec::VP8 && !mIsSecure) {
++        C2ReadView view = buffer->dmabuf.map().get();
++        bool isKeyFrame = false;
++        if (view.error() != C2_OK ||
++            !isValidVp8Frame(view.data(), view.capacity(), &isKeyFrame, &mKeyFrameSize) ||
++            (!isKeyFrame && !mVp8KeyFrameSeen)) {
++            ALOGE("Invalid VP8 frame (bitstream id %d, %zu bytes), not sent to the decoder",
++                  buffer->id, buffer->size);
++            mTaskRunner->PostTask(FROM_HERE,
++                                  ::base::BindOnce(std::move(decodeCb),
++                                                   VideoDecoder::DecodeStatus::kError));
++            onError();
++            return;
++        }
++        mVp8KeyFrameSeen = true;
++    }
++
+     // T545: Venus reports no crop for VP9, see startOutputQueue().
+     if (!mIsSecure && mCodec == VideoCodec::VP9) {
+         C2ReadView view = buffer->dmabuf.map().get();
+@@ -694,6 +738,8 @@
+     ALOGV("%s()", __func__);
+     ALOG_ASSERT(mTaskRunner->RunsTasksInCurrentSequence());
+ 
++    mVp8KeyFrameSeen = false;
++
+     if (mState == State::Idle) {
+         ALOGV("Nothing need to flush, ignore.");
+         return;
+--- a/v4l2/include/v4l2_codec2/v4l2/V4L2Decoder.h
++++ b/v4l2/include/v4l2_codec2/v4l2/V4L2Decoder.h
+@@ -117,8 +117,10 @@
+     std::map<int32_t, DecodeCB> mPendingDecodeCbs;
+     // Marks that we need to wait for DRC before drain can complete.
+     bool mPendingDRC = false;
+-    // T545: frame size of the last VP9 key frame, see startOutputQueue().
++    // T545: frame size of the last VP8/VP9 key frame, see startOutputQueue().
+     ui::Size mKeyFrameSize;
++    // T545: a VP8 key frame was queued since start or the last flush, see decode().
++    bool mVp8KeyFrameSeen = false;
+     // T545: parameter sets kept back until the next frame, see decode().
+     std::vector<uint8_t> mPendingCsd;
+     // Holds information about secure playback, which won't allow decoder to

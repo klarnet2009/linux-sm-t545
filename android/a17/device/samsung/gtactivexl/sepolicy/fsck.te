@@ -1,0 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
+# fsck.f2fs reads the userdata partition's queue/zoned and partition attributes
+allow fsck sysfs_devices_block:dir search;
+allow fsck sysfs_devices_block:file r_file_perms;

@@ -1,0 +1,7 @@
+# SPDX-License-Identifier: Apache-2.0
+# drm_hwcomposer: gralloc buffers, DRM hotplug uevents, panel backlight
+hal_client_domain(hal_graphics_composer_default, hal_graphics_allocator)
+allow hal_graphics_composer_default self:netlink_kobject_uevent_socket create_socket_perms_no_ioctl;
+allow hal_graphics_composer_default sysfs_backlight:dir r_dir_perms;
+allow hal_graphics_composer_default sysfs_backlight:lnk_file read;
+allow hal_graphics_composer_default sysfs_backlight:file rw_file_perms;

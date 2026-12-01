@@ -1,0 +1,5 @@
+# SPDX-License-Identifier: Apache-2.0
+service vendor.gnss-t545 /vendor/bin/hw/android.hardware.gnss-service.t545
+    class hal
+    user gps
+    group gps system

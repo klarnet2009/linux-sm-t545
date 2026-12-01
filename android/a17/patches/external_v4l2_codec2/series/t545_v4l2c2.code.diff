@@ -1,0 +1,353 @@
+diff -ruN -x .git -x '*.orig' /build/lineage/external/v4l2_codec2/common/FormatConverter.cpp /build/lineage/vendor/t545_v4l2c2/common/FormatConverter.cpp
+--- /build/lineage/external/v4l2_codec2/common/FormatConverter.cpp	2026-08-06 21:35:11.802201725 +0300
++++ /build/lineage/vendor/t545_v4l2c2/common/FormatConverter.cpp	2026-10-21 23:20:02.221226218 +0300
+@@ -8,6 +8,12 @@
+ 
+ #include <v4l2_codec2/common/FormatConverter.h>
+ 
++#include <algorithm>
++
++#include <string.h>
++
++#include <chrono>
++
+ #include <inttypes.h>
+ 
+ #include <memory>
+@@ -298,13 +304,36 @@
+             // There is no libyuv function to convert ABGR to NV12. Therefore, we first convert to
+             // I420 on dst-Y plane and temporary U/V plane. Then we copy U and V pixels from
+             // temporary planes to dst-UV interleavedly.
++            // t545: the source is GPU-rendered gralloc memory that minigbm (msm) maps write-combined, i.e. uncached
++            // for the CPU: libyuv reading it in place ran at ~13 fps for 1080x1898. Copy it in stripes of 16 rows into a
++            // small cached buffer with memcpy (long sequential reads) and convert from there.
++            // (Splitting the frame over three threads was slower: 34 ms instead of 26 ms per 1080x1898 frame.)
++            constexpr int kStripeRows = 16;
++            const auto t0 = std::chrono::steady_clock::now();
+             const int tempStride = mVisibleSize.width / 2;
+-            libyuv::ABGRToI420(srcRGB, srcStrideRGB, dstY, dstStrideY, mTempPlaneU.get(),
+-                               tempStride, mTempPlaneV.get(), tempStride, mVisibleSize.width,
+-                               mVisibleSize.height);
++            const size_t rowBytes = static_cast<size_t>(mVisibleSize.width) * 4;
++            if (!mStripeRGB) mStripeRGB.reset(new uint8_t[rowBytes * kStripeRows]);
++            for (int y = 0; y < mVisibleSize.height; y += kStripeRows) {
++                const int rows = std::min(kStripeRows, mVisibleSize.height - y);
++                for (int r = 0; r < rows; ++r) {
++                    memcpy(mStripeRGB.get() + r * rowBytes, srcRGB + (y + r) * srcStrideRGB, rowBytes);
++                }
++                libyuv::ABGRToI420(mStripeRGB.get(), static_cast<int>(rowBytes), dstY + y * dstStrideY,
++                                   dstStrideY, mTempPlaneU.get() + (y / 2) * tempStride, tempStride,
++                                   mTempPlaneV.get() + (y / 2) * tempStride, tempStride,
++                                   mVisibleSize.width, rows);
++            }
+             libyuv::MergeUVPlane(mTempPlaneU.get(), tempStride, mTempPlaneV.get(), tempStride,
+                                  dstUV, dstStrideUV, mVisibleSize.width / 2,
+                                  mVisibleSize.height / 2);
++            mConvertMsSum += std::chrono::duration<double, std::milli>(
++                                     std::chrono::steady_clock::now() - t0)
++                                     .count();
++            if ((++mConvertCount % 60) == 0) {
++                ALOGI("t545: RGBA->NV12 %dx%d, %.1f ms per frame (last 60)", mVisibleSize.width,
++                      mVisibleSize.height, mConvertMsSum / 60);
++                mConvertMsSum = 0;
++            }
+             break;
+         }
+         default:
+diff -ruN -x .git -x '*.orig' /build/lineage/external/v4l2_codec2/common/include/v4l2_codec2/common/FormatConverter.h /build/lineage/vendor/t545_v4l2c2/common/include/v4l2_codec2/common/FormatConverter.h
+--- /build/lineage/external/v4l2_codec2/common/include/v4l2_codec2/common/FormatConverter.h	2026-08-06 21:35:11.802201725 +0300
++++ /build/lineage/vendor/t545_v4l2c2/common/include/v4l2_codec2/common/FormatConverter.h	2026-10-21 23:16:16.455963713 +0300
+@@ -105,6 +105,10 @@
+     // allocated on initialize().
+     std::unique_ptr<uint8_t[]> mTempPlaneU;
+     std::unique_ptr<uint8_t[]> mTempPlaneV;
++    // t545: cached staging stripe for RGBA sources (see convertBlock) and conversion time statistics
++    std::unique_ptr<uint8_t[]> mStripeRGB;
++    uint64_t mConvertCount = 0;
++    double mConvertMsSum = 0;
+ 
+     // The output pixel format.
+     VideoPixelFormat mOutFormat = VideoPixelFormat::UNKNOWN;
+diff -ruN -x .git -x '*.orig' /build/lineage/external/v4l2_codec2/components/EncodeComponent.cpp /build/lineage/vendor/t545_v4l2c2/components/EncodeComponent.cpp
+--- /build/lineage/external/v4l2_codec2/components/EncodeComponent.cpp	2026-08-06 21:35:11.806201746 +0300
++++ /build/lineage/vendor/t545_v4l2c2/components/EncodeComponent.cpp	2026-10-21 20:37:53.918742777 +0300
+@@ -870,6 +870,11 @@
+                                          std::unique_ptr<BitstreamBuffer> buffer) {
+     ALOGV("%s(): output buffer done (timestamp: %" PRId64 ", size: %zu, keyframe: %d)", __func__,
+           timestamp, dataSize, keyFrame);
++    // t545: sparse progress log (every 30th output buffer and every key frame)
++    static uint64_t sOutputCount = 0;
++    if ((sOutputCount++ % 30) == 0 || keyFrame)
++        ALOGI("t545: output #%" PRIu64 " ts %" PRId64 " us, %zu bytes%s", sOutputCount, timestamp, dataSize,
++              keyFrame ? ", key frame" : "");
+     ALOG_ASSERT(mEncoderTaskRunner->RunsTasksInCurrentSequence());
+     ALOG_ASSERT(buffer->dmabuf);
+ 
+diff -ruN -x .git -x '*.orig' /build/lineage/external/v4l2_codec2/components/EncodeInterface.cpp /build/lineage/vendor/t545_v4l2c2/components/EncodeInterface.cpp
+--- /build/lineage/external/v4l2_codec2/components/EncodeInterface.cpp	2026-08-06 21:35:11.806201746 +0300
++++ /build/lineage/vendor/t545_v4l2c2/components/EncodeInterface.cpp	2026-10-21 20:23:45.754001786 +0300
+@@ -314,9 +314,14 @@
+                     .withConstValue(new C2StreamBufferTypeSetting::input(0u, C2BufferData::GRAPHIC))
+                     .build());
+ 
++    // t545: Venus takes NV12 only, so RGBA input (the GL output of CameraX, screenrecord) is converted on the CPU by the
++    // FormatConverter (libyuv), which has to lock the input surface buffers: ask the producer for CPU-readable ones.
++    // The value is a C2MemoryUsage (bit 1 = READ_PROTECTED), not a gralloc usage: the gralloc CPU_READ_OFTEN (0x3) made every
++    // input buffer protected, and SurfaceFlinger aborted on the screenrecord virtual display.
+     addParameter(DefineParam(mInputMemoryUsage, C2_PARAMKEY_INPUT_STREAM_USAGE)
+                          .withConstValue(new C2StreamUsageTuning::input(
+-                                 0u, static_cast<uint64_t>(BufferUsage::VIDEO_ENCODER)))
++                                 0u, static_cast<uint64_t>(BufferUsage::VIDEO_ENCODER) |
++                                             C2MemoryUsage::CPU_READ))
+                          .build());
+ 
+     addParameter(
+diff -ruN -x .git -x '*.orig' /build/lineage/external/v4l2_codec2/components/include/v4l2_codec2/components/VideoEncoder.h /build/lineage/vendor/t545_v4l2c2/components/include/v4l2_codec2/components/VideoEncoder.h
+--- /build/lineage/external/v4l2_codec2/components/include/v4l2_codec2/components/VideoEncoder.h	2026-08-06 21:35:11.806201746 +0300
++++ /build/lineage/vendor/t545_v4l2c2/components/include/v4l2_codec2/components/VideoEncoder.h	2026-10-21 19:34:08.505356992 +0300
+@@ -23,8 +23,9 @@
+ class VideoEncoder {
+ public:
+     // Number of buffers on component delays.
+-    static constexpr size_t kInputBufferCount = 2;
+-    static constexpr size_t kOutputBufferCount = 2;
++    // t545: Venus allocates at least 4 per queue (venc_queue_setup) and stalls after a few frames with only 2 queued
++    static constexpr size_t kInputBufferCount = 6;
++    static constexpr size_t kOutputBufferCount = 6;
+     static constexpr VideoPixelFormat kInputPixelFormat = VideoPixelFormat::NV12;
+ 
+     // The peak bitrate in function of the target bitrate, used when the bitrate mode is VBR.
+diff -ruN -x .git -x '*.orig' /build/lineage/external/v4l2_codec2/v4l2/include/v4l2_codec2/v4l2/V4L2Device.h /build/lineage/vendor/t545_v4l2c2/v4l2/include/v4l2_codec2/v4l2/V4L2Device.h
+--- /build/lineage/external/v4l2_codec2/v4l2/include/v4l2_codec2/v4l2/V4L2Device.h	2026-08-06 21:35:11.810201768 +0300
++++ /build/lineage/vendor/t545_v4l2c2/v4l2/include/v4l2_codec2/v4l2/V4L2Device.h	2026-10-21 18:58:00.985243382 +0300
+@@ -394,6 +394,8 @@
+ 
+     // Get first current profile for any device
+     static C2Config::profile_t getDefaultProfile(VideoCodec codec);
++    // t545: path of the first Venus node that supports |pixFmt| on its coded side, empty if none
++    static std::string devicePathFor(Type type, uint32_t pixFmt);
+ 
+     // Gets first current profile for any device
+     static C2Config::level_t getDefaultLevel(VideoCodec codec);
+diff -ruN -x .git -x '*.orig' /build/lineage/external/v4l2_codec2/v4l2/include/v4l2_codec2/v4l2/V4L2Encoder.h /build/lineage/vendor/t545_v4l2c2/v4l2/include/v4l2_codec2/v4l2/V4L2Encoder.h
+--- /build/lineage/external/v4l2_codec2/v4l2/include/v4l2_codec2/v4l2/V4L2Encoder.h	2026-08-06 21:35:11.810201768 +0300
++++ /build/lineage/vendor/t545_v4l2c2/v4l2/include/v4l2_codec2/v4l2/V4L2Encoder.h	2026-10-21 20:29:16.911852833 +0300
+@@ -162,6 +162,11 @@
+ 
+     // Whether we need to manually cache and prepend SPS and PPS to IDR frames.
+     bool mInjectParamsBeforeIDR = false;
++    // t545: drain without V4L2_ENC_CMD_STOP (see handleDrainRequest): timestamp of the last queued input frame and of the
++    // last encoded output, in microseconds.
++    void checkSoftDrainDone();
++    int64_t mLastQueuedTimestampUs = -1;
++    int64_t mLastOutputTimestampUs = -1;
+     // The latest cached SPS and PPS (without H.264 start code).
+     std::vector<uint8_t> mCachedSPS;
+     std::vector<uint8_t> mCachedPPS;
+diff -ruN -x .git -x '*.orig' /build/lineage/external/v4l2_codec2/v4l2/V4L2ComponentStore.cpp /build/lineage/vendor/t545_v4l2c2/v4l2/V4L2ComponentStore.cpp
+--- /build/lineage/external/v4l2_codec2/v4l2/V4L2ComponentStore.cpp	2026-08-06 21:35:11.810201768 +0300
++++ /build/lineage/vendor/t545_v4l2c2/v4l2/V4L2ComponentStore.cpp	2026-10-21 18:58:00.985243382 +0300
+@@ -20,6 +20,8 @@
+ #include <v4l2_codec2/components/ComponentStore.h>
+ #include <v4l2_codec2/v4l2/V4L2ComponentCommon.h>
+ #include <v4l2_codec2/v4l2/V4L2ComponentFactory.h>
++#include <v4l2_codec2/v4l2/V4L2Device.h>
++#include <linux/videodev2.h>
+ 
+ namespace android {
+ 
+@@ -36,26 +38,26 @@
+ 
+     auto builder = ComponentStore::Builder("android.componentStore.v4l2");
+ 
+-    builder.encoder(V4L2ComponentName::kH264Encoder, VideoCodec::H264,
+-                    &V4L2ComponentFactory::create);
+-    builder.encoder(V4L2ComponentName::kVP8Encoder, VideoCodec::VP8, &V4L2ComponentFactory::create);
+-    builder.encoder(V4L2ComponentName::kVP9Encoder, VideoCodec::VP9, &V4L2ComponentFactory::create);
+-
+-    builder.decoder(V4L2ComponentName::kH264Decoder, VideoCodec::H264,
+-                    &V4L2ComponentFactory::create);
+-    builder.decoder(V4L2ComponentName::kVP8Decoder, VideoCodec::VP8, &V4L2ComponentFactory::create);
+-    builder.decoder(V4L2ComponentName::kVP9Decoder, VideoCodec::VP9, &V4L2ComponentFactory::create);
+-    builder.decoder(V4L2ComponentName::kHEVCDecoder, VideoCodec::HEVC,
+-                    &V4L2ComponentFactory::create);
+-
+-    builder.decoder(V4L2ComponentName::kH264SecureDecoder, VideoCodec::H264,
+-                    &V4L2ComponentFactory::create);
+-    builder.decoder(V4L2ComponentName::kVP8SecureDecoder, VideoCodec::VP8,
+-                    &V4L2ComponentFactory::create);
+-    builder.decoder(V4L2ComponentName::kVP9SecureDecoder, VideoCodec::VP9,
+-                    &V4L2ComponentFactory::create);
+-    builder.decoder(V4L2ComponentName::kHEVCSecureDecoder, VideoCodec::HEVC,
+-                    &V4L2ComponentFactory::create);
++    // t545: register only what a Venus node supports (none when venus is not loaded): the store is the declared
++    // IComponentStore/default and has to come up anyway, but must not offer components that cannot be created
++    auto has = [](V4L2Device::Type type, uint32_t fourcc) {
++        return !V4L2Device::devicePathFor(type, fourcc).empty();
++    };
++    if (has(V4L2Device::Type::kEncoder, V4L2_PIX_FMT_H264))
++        builder.encoder(V4L2ComponentName::kH264Encoder, VideoCodec::H264, &V4L2ComponentFactory::create);
++    if (has(V4L2Device::Type::kEncoder, V4L2_PIX_FMT_VP8))
++        builder.encoder(V4L2ComponentName::kVP8Encoder, VideoCodec::VP8, &V4L2ComponentFactory::create);
++    // t545: Venus (HFI 4xx) has no VP9 encoder and no secure path (needs QSEE), so those components are not registered
++    if (has(V4L2Device::Type::kDecoder, V4L2_PIX_FMT_H264))
++        builder.decoder(V4L2ComponentName::kH264Decoder, VideoCodec::H264, &V4L2ComponentFactory::create);
++    if (has(V4L2Device::Type::kDecoder, V4L2_PIX_FMT_VP8))
++        builder.decoder(V4L2ComponentName::kVP8Decoder, VideoCodec::VP8, &V4L2ComponentFactory::create);
++    if (has(V4L2Device::Type::kDecoder, V4L2_PIX_FMT_VP9))
++        builder.decoder(V4L2ComponentName::kVP9Decoder, VideoCodec::VP9, &V4L2ComponentFactory::create);
++    if (has(V4L2Device::Type::kDecoder, V4L2_PIX_FMT_HEVC))
++        builder.decoder(V4L2ComponentName::kHEVCDecoder, VideoCodec::HEVC, &V4L2ComponentFactory::create);
++    ALOGI("t545: V4L2 encoder %s, decoder %s", V4L2Device::devicePathFor(V4L2Device::Type::kEncoder, V4L2_PIX_FMT_H264).c_str(),
++          V4L2Device::devicePathFor(V4L2Device::Type::kDecoder, V4L2_PIX_FMT_H264).c_str());
+ 
+     store = std::shared_ptr<C2ComponentStore>(std::move(builder).build());
+     platformStore = store;
+diff -ruN -x .git -x '*.orig' /build/lineage/external/v4l2_codec2/v4l2/V4L2Device.cpp /build/lineage/vendor/t545_v4l2c2/v4l2/V4L2Device.cpp
+--- /build/lineage/external/v4l2_codec2/v4l2/V4L2Device.cpp	2026-08-06 21:35:11.810201768 +0300
++++ /build/lineage/vendor/t545_v4l2c2/v4l2/V4L2Device.cpp	2026-10-21 19:07:38.260462508 +0300
+@@ -13,6 +13,7 @@
+ #include <v4l2_codec2/v4l2/V4L2Device.h>
+ 
+ #include <fcntl.h>
++#include <unistd.h>
+ #include <inttypes.h>
+ #include <linux/media.h>
+ #include <linux/videodev2.h>
+@@ -2483,8 +2484,16 @@
+     }
+ 
+     DeviceInfos deviceInfos;
+-    for (int i = 0; i < 10; ++i) {
++    // t545: the CAMSS capture nodes come first (video0..11), Venus registers after them. Opening a CAMSS node powers its
++    // pipeline, so only the nodes whose sysfs name is "qcom-venus-decoder" / "qcom-venus-encoder" are opened.
++    for (int i = 0; i < 64; ++i) {
+         std::string path = base::StringPrintf("%s%d", kVideoDevicePattern, i);
++        char name[64] = {};
++        int nfd = ::open(base::StringPrintf("/sys/class/video4linux/video%d/name", i).c_str(), O_RDONLY | O_CLOEXEC);
++        if (nfd < 0) continue;
++        ssize_t n = ::read(nfd, name, sizeof(name) - 1);
++        ::close(nfd);
++        if (n <= 0 || !strstr(name, "venus")) continue;
+ 
+         scoped_refptr<V4L2Device> device = V4L2Device::create();
+         if (!device->openDevicePath(path, type)) {
+@@ -2505,6 +2514,15 @@
+     return sDeviceInfosCache[type];
+ }
+ 
++// static
++std::string V4L2Device::devicePathFor(Type type, uint32_t pixFmt) {
++    for (const auto& info : getDeviceInfosForType(type)) {
++        if (std::find(info.second.begin(), info.second.end(), pixFmt) != info.second.end())
++            return info.first;
++    }
++    return std::string();
++}
++
+ std::string V4L2Device::getDevicePathFor(Type type, uint32_t pixFmt) {
+     for (const auto& info : getDeviceInfosForType(type)) {
+         if (std::find(info.second.begin(), info.second.end(), pixFmt) != info.second.end())
+diff -ruN -x .git -x '*.orig' /build/lineage/external/v4l2_codec2/v4l2/V4L2Encoder.cpp /build/lineage/vendor/t545_v4l2c2/v4l2/V4L2Encoder.cpp
+--- /build/lineage/external/v4l2_codec2/v4l2/V4L2Encoder.cpp	2026-08-06 21:35:11.810201768 +0300
++++ /build/lineage/vendor/t545_v4l2c2/v4l2/V4L2Encoder.cpp	2026-10-21 21:50:19.015124063 +0300
+@@ -7,6 +7,8 @@
+ 
+ #include <v4l2_codec2/v4l2/V4L2Encoder.h>
+ 
++#include <unistd.h>
++
+ #include <stdint.h>
+ #include <optional>
+ #include <vector>
+@@ -417,15 +419,25 @@
+         return;
+     }
+ 
+-    struct v4l2_encoder_cmd cmd;
+-    memset(&cmd, 0, sizeof(v4l2_encoder_cmd));
+-    cmd.cmd = V4L2_ENC_CMD_STOP;
+-    if (mDevice->ioctl(VIDIOC_ENCODER_CMD, &cmd) != 0) {
+-        ALOGE("Failed to stop encoder");
+-        onDrainDone(false);
+-        return;
+-    }
+-    ALOGV("%s(): Sent STOP command to encoder", __func__);
++    // t545: no V4L2_ENC_CMD_STOP. The mainline venus driver sends the EOS of HFI v4 with a NULL address, which
++    // pkt_session_etb_encoder() rejects (EINVAL), so the drain never completed. Venus returns one output per input frame
++    // with the input timestamp, so the drain is done once every queued frame came back encoded.
++    ALOGV("%s(): soft drain, last queued %" PRId64 " us, last output %" PRId64 " us", __func__,
++          mLastQueuedTimestampUs, mLastOutputTimestampUs);
++    checkSoftDrainDone();
++}
++
++void V4L2Encoder::checkSoftDrainDone() {
++    if (mState != State::DRAINING) return;
++    if (mInputQueue->queuedBuffersCount() > 0) return;
++    if (mLastQueuedTimestampUs >= 0 && mLastOutputTimestampUs < mLastQueuedTimestampUs) return;
++    // Report the drain asynchronously, as the LAST buffer path does from the poll task.
++    mTaskRunner->PostTask(FROM_HERE, ::base::BindOnce(
++                                             [](::base::WeakPtr<V4L2Encoder> self) {
++                                                 if (self && self->mState == State::DRAINING)
++                                                     self->onDrainDone(true);
++                                             },
++                                             mWeakThis));
+ }
+ 
+ void V4L2Encoder::onDrainDone(bool done) {
+@@ -506,6 +518,12 @@
+     // Calculate the input coded size from the format.
+     // TODO(dstaessens): How is this different from mInputLayout->coded_size()?
+     mInputCodedSize = V4L2Device::allocatedSizeFromV4L2Format(*format);
++    // t545: Venus' NV12 sizeimage carries 12 KiB of extradata room, so the size derived from it is too tall (1280x742 for
++    // 720p). The format converter then allocated NV12 blocks whose UV plane sat 32 rows lower than where Venus reads it (green
++    // band at the top, chroma shifted). Use the aligned width and height the driver reports.
++    if (format->fmt.pix_mp.num_planes == 1 && format->fmt.pix_mp.width > 0 && format->fmt.pix_mp.height > 0) {
++        mInputCodedSize = ui::Size(format->fmt.pix_mp.width, format->fmt.pix_mp.height);
++    }
+ 
+     // Configuring the input format might cause the output buffer size to change.
+     auto outputFormat = mOutputQueue->getFormat();
+@@ -514,7 +532,9 @@
+         return false;
+     }
+     uint32_t AdjustedOutputBufferSize = outputFormat.first->fmt.pix_mp.plane_fmt[0].sizeimage;
+-    if (mOutputBufferSize != AdjustedOutputBufferSize) {
++    // t545: only grow. Venus keeps the sizeimage of the first S_FMT(CAPTURE) as the minimum buffer size of that queue, while
++    // G_FMT now reports the size for the coded frame only (smaller below ~1080p): blocks of that size fail to attach (-EFAULT).
++    if (AdjustedOutputBufferSize > mOutputBufferSize) {
+         mOutputBufferSize = AdjustedOutputBufferSize;
+         ALOGV("Output buffer size adjusted to: %u", mOutputBufferSize);
+     }
+@@ -796,7 +816,11 @@
+         buffer->setPlaneDataOffset(0, planes[0].mOffset);
+         bytesUsed += planes[0].mOffset;
+         // Workaround: filling length should not be needed. This is a bug of videobuf2 library.
+-        buffer->setPlaneSize(0, bytesUsed);
++        // t545: Venus wants the whole buffer it sized (Y + UV + 12 KiB extradata room, sizeimage) as the plane length;
++        // the gralloc NV12 buffers have that room, so pass the dmabuf size instead of the bare picture size.
++        off_t dmabufSize = lseek(fds[0], 0, SEEK_END);
++        buffer->setPlaneSize(0, dmabufSize > static_cast<off_t>(bytesUsed) ? static_cast<size_t>(dmabufSize)
++                                                                           : bytesUsed);
+         buffer->setPlaneBytesUsed(0, bytesUsed);
+         // We only have one memory plane so we shall submit only one FD. The others are duplicates
+         // of the first one anyway.
+@@ -812,6 +836,7 @@
+     ALOGV("Queued buffer in input queue (index: %" PRId64 ", timestamp: %" PRId64
+           ", bufferId: %zu)",
+           index, timestamp, bufferId);
++    mLastQueuedTimestampUs = timestamp;
+ 
+     ALOG_ASSERT(!mInputBuffers[bufferId]);
+     mInputBuffers[bufferId] = std::move(frame);
+@@ -984,6 +1009,10 @@
+         }
+     }
+ 
++    if (encodedDataSize > 0 && timestamp.InMicroseconds() > mLastOutputTimestampUs)
++        mLastOutputTimestampUs = timestamp.InMicroseconds();
++    checkSoftDrainDone();
++
+     // If the buffer is marked as last and we were flushing the encoder, flushing is now done.
+     if ((mState == State::DRAINING) && buffer->isLast()) {
+         onDrainDone(true);

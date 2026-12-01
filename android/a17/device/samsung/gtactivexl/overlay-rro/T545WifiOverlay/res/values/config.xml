@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<resources>
+    <!-- ath10k_snoc on mainline has no sched_scan (iw: -EOPNOTSUPP), so no HW PNO: software PNO (alarm-driven single scans)
+         lets a disconnected STA reconnect with the screen off. Also needs DeviceConfig wifi/software_pno_enabled (on by
+         default in our Wifi module patch 0002). -->
+    <bool name="config_wifiSwPnoEnabled">true</bool>
+</resources>

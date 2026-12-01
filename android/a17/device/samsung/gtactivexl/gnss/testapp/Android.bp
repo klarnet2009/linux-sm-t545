@@ -1,0 +1,8 @@
+// SPDX-License-Identifier: Apache-2.0
+// T545 GNSS test app (not in PRODUCT_PACKAGES)
+android_app {
+    name: "T545GnssTest",
+    srcs: ["src/**/*.java"],
+    sdk_version: "current",
+    certificate: "testkey",
+}

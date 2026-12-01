@@ -1,0 +1,23 @@
+diff --git a/compositor/FlatteningController.cpp b/compositor/FlatteningController.cpp
+index 5062876..f28cb5d 100644
+--- a/compositor/FlatteningController.cpp
++++ b/compositor/FlatteningController.cpp
+@@ -103,7 +103,17 @@ void FlatteningController::ThreadFn() {
+         (state_ == State::kActive)) {
+       SetState(State::kTriggeredCallback);
+       ALOGV("Timeout. Sending an event to compositor");
+-      cbks_.trigger();
++      /* t545: do not call back into the composer with mutex_ held. The callback
++       * takes the composer client lock, while a binder thread that already holds
++       * that lock calls NewFrame(), which needs mutex_: an AB/BA deadlock that
++       * froze the display for good on LineageOS 23. */
++      auto trigger = cbks_.trigger;
++      lock.unlock();
++      trigger();
++      lock.lock();
++      if (state_ == State::kExitThread) {
++        break;
++      }
+     }
+ 
+     if (state_ != State::kActive) {

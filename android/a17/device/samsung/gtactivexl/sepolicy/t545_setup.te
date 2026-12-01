@@ -1,0 +1,75 @@
+# SPDX-License-Identifier: Apache-2.0
+# vendor bring-up helper (t545-setup.sh, run by init.qcom.rc as exec and as services): firmware directory, media seccomp copies,
+# modem (EFS copies, rmtfs, tqftpserv, MSS), ADSP + mixer routes + hexagonrpcd, camera/venus/NFC modules, cache-partition logs.
+type t545_setup, domain;
+type t545_setup_exec, exec_type, vendor_file_type, file_type;
+init_daemon_domain(t545_setup)
+
+# the script runs toybox applets and the static linux-msm daemons (t545-rmtfs, t545-tqftpserv, t545-hexagonrpcd) in its own domain
+allow t545_setup t545_setup_exec:file execute_no_trans;
+allow t545_setup vendor_toolbox_exec:file execute_no_trans;
+# log(): echo > /dev/kmsg
+allow t545_setup kmsg_device:chr_file w_file_perms;
+
+# capabilities: chown/chmod of the torch node, insmod, QRTR (rmtfs/tqftpserv).
+# The bind-mount stages (seccomp, camera) are gone since A17N35. dac_read_search is neverallowed: t545-hexagonrpcd runs as
+# system (the sensor registry files on persist are 0600 system:system).
+allow t545_setup self:capability { chown fowner fsetid sys_module net_admin };
+
+#### fw / modem / camera / venus: /dev/t545fw (firmware_class.path)
+type_transition t545_setup device:dir t545_fw_file "t545fw";
+type_transition t545_setup device:dir t545_hrpc_file "t545hrpc";
+allow t545_setup device:dir { add_name write };
+allow t545_setup { t545_fw_file t545_hrpc_file }:dir create_dir_perms;
+allow t545_setup { t545_fw_file t545_hrpc_file }:file create_file_perms;
+allow t545_setup { t545_fw_file t545_hrpc_file }:lnk_file create_file_perms;
+# sources: apnhlos/modem vfat partitions (firmware_file via context=) and /vendor/firmware (readable through vendor_file_type)
+allow t545_setup mnt_vendor_file:dir r_dir_perms;
+r_dir_file(t545_setup, firmware_file)
+allow t545_setup sysfs_firmware_class:file rw_file_perms;
+
+#### seccomp: stage removed in A17N35 (mediaswcodec policy fixed in frameworks/av)
+
+#### modem: EFS copies (/data/vendor/t545rmtfs, made once), tqftpserv temp dir, rmtfs/tqftpserv/MSS services
+allow t545_setup block_device:dir search;
+allow t545_setup t545_efs_block_device:blk_file r_file_perms;
+# /data/vendor/t545rmtfs and /data/vendor/tmp/tqftpserv exist as vendor_data_file (no relabel of /data/vendor in this draft)
+allow t545_setup vendor_data_file:dir create_dir_perms;
+allow t545_setup vendor_data_file:file create_file_perms;
+set_prop(t545_setup, ctl_start_prop)
+# ctl.restart is neverallowed for vendor domains (property.te): the multihal restart goes through vendor.t545.* + an rc trigger
+set_prop(t545_setup, vendor_t545_prop)
+allow t545_setup self:qipcrtr_socket create_socket_perms_no_ioctl;
+
+#### mss / adsp: remoteproc state, MSS start marker on the cache partition
+r_dir_file(t545_setup, sysfs_remoteproc)
+allow t545_setup sysfs_remoteproc:file w_file_perms;
+
+#### log / mss: cache partition (/mnt/vendor/t545cache)
+allow t545_setup t545_cache_file:dir create_dir_perms;
+allow t545_setup t545_cache_file:file create_file_perms;
+# dmesg -w
+allow t545_setup kernel:system syslog_read;
+allow t545_setup kmsg_device:chr_file read;
+
+#### adsp: mixer routes, hexagonrpcd (FastRPC, sensor registry on persist, DT compatible)
+allow t545_setup audio_device:dir r_dir_perms;
+allow t545_setup audio_device:chr_file rw_file_perms;
+allow t545_setup xdsp_device:chr_file rw_file_perms;
+r_dir_file(t545_setup, sensors_persist_file)
+allow t545_setup sysfs_dt_compatible:file r_file_perms;
+
+#### camera / venus / nfc: modules from /vendor/lib/modules, torch node for the camera HAL, venus probe wait
+allow t545_setup vendor_kernel_modules:system module_load;
+allow t545_setup sysfs_leds:dir r_dir_perms;
+allow t545_setup sysfs_leds:file { r_file_perms setattr };
+r_dir_file(t545_setup, sysfs_v4l2)
+allow t545_setup { nfc_device video_device }:chr_file getattr;
+
+#### A17N35
+# t545-rmtfs: EFS shared memory
+allow t545_setup t545_rmtfs_device:chr_file rw_file_perms;
+# torch chown: /sys/class/leds/white:torch is below the SM5705 charger device
+allow t545_setup sysfs_batteryinfo:dir search;
+# t545-rmtfs: carveout attributes
+r_dir_file(t545_setup, sysfs_t545_rmtfs)

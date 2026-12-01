@@ -1,0 +1,40 @@
+diff --git a/service/android.hardware.media.c2-service-v4l2.rc b/service/android.hardware.media.c2-service-v4l2.rc
+index f42824b..7982e52 100644
+--- a/service/android.hardware.media.c2-service-v4l2.rc
++++ b/service/android.hardware.media.c2-service-v4l2.rc
+@@ -1,7 +1,7 @@
+ service android-hardware-media-c2-v4l2-hal /vendor/bin/hw/android.hardware.media.c2-service-v4l2
+     class hal
+     user media
+-    group mediadrm drmrpc
++    group mediadrm drmrpc camera
+     ioprio rt 4
+     task_profiles ProcessCapacityHigh
+     setenv MESA_GLSL_CACHE_DISABLE 1
+diff --git a/service/android.hardware.media.c2-service-v4l2.xml b/service/android.hardware.media.c2-service-v4l2.xml
+index c2ee29c..7f6cc86 100644
+--- a/service/android.hardware.media.c2-service-v4l2.xml
++++ b/service/android.hardware.media.c2-service-v4l2.xml
+@@ -2,6 +2,6 @@
+     <hal format="aidl">
+       <name>android.hardware.media.c2</name>
+       <version>1</version>
+-      <fqname>IComponentStore/default</fqname>
++      <fqname>IComponentStore/default1</fqname>
+     </hal>
+ </manifest>
+diff --git a/service/service.cpp b/service/service.cpp
+index e96c8ba..52bf5c4 100644
+--- a/service/service.cpp
++++ b/service/service.cpp
+@@ -61,7 +61,9 @@ int main(int /* argc */, char** /* argv */) {
+         if (store == nullptr) {
+             ALOGE("Cannot create Codec2's IComponentStore service.");
+         } else {
+-            const std::string serviceName = std::string(IComponentStore::descriptor) + "/default";
++            const std::string serviceName = std::string(IComponentStore::descriptor) + "/default1";
++            // t545: instance "default1" (matrix regex default[0-9]*, listed before "software"), as on the A16 image: "default"
++            // becomes the preferred store of every CCodec
+             binder_exception_t ex =
+                     AServiceManager_addService(store->asBinder().get(), serviceName.c_str());
+             if (ex != EX_NONE) {

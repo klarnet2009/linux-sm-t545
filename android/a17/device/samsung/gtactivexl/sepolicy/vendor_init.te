@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: Apache-2.0
+# init.qcom.rc: insmod /vendor/lib/modules/t545-bootcount.ko
+allow vendor_init vendor_kernel_modules:system module_load;
+allow vendor_init self:capability sys_module;
+# init.qcom.rc: write /proc/sys/kernel/printk
+allow vendor_init proc_printk:file w_file_perms;
+# init.qcom.rc: chown/chmod /sys/class/backlight/panel/brightness
+allow vendor_init sysfs_backlight:dir r_dir_perms;
+allow vendor_init sysfs_backlight:file { r_file_perms setattr };
+# vendor build.prop sets vendor.minigbm.debug
+set_prop(vendor_init, vendor_gpu_prop)

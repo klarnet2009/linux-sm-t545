@@ -1,0 +1,128 @@
+--- /build3/venus-a17/orig_n39/V4L2Decoder.cpp	2026-12-01 00:33:27.077629175 +0200
++++ v4l2/V4L2Decoder.cpp	2026-12-01 00:41:09.516132714 +0200
+@@ -13,6 +13,7 @@
+ #include <string.h>
+ #include <sys/ioctl.h>
+ #include <sys/mman.h>
++#include <unistd.h>
+ 
+ #include <algorithm>
+ #include <vector>
+@@ -20,6 +21,8 @@
+ #include <base/bind.h>
+ #include <base/files/scoped_file.h>
+ #include <base/memory/ptr_util.h>
++#include <C2BufferPriv.h>
++#include <C2PlatformSupport.h>
+ #include <log/log.h>
+ #include <media/stagefright/foundation/ABitReader.h>
+ #include <utils/Trace.h>
+@@ -150,22 +153,41 @@
+     return found;
+ }
+ 
+-// Inserts |csd| in front of the |size| bytes at |offset| of the dmabuf |fd|.
+-bool prependToDmabuf(int fd, size_t offset, size_t size, const std::vector<uint8_t>& csd) {
+-    const size_t mapSize = offset + size + csd.size();
+-    // Fails if the dmabuf is too small for the extra bytes.
+-    void* map = mmap(nullptr, mapSize, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+-    if (map == MAP_FAILED) {
+-        ALOGE("Failed to map input buffer for csd: %s", strerror(errno));
+-        return false;
++// Returns a copy of |src| with |csd| (may be empty) in front, in a new linear block of the platform
++// allocator store of at least |minCapacity| bytes (the input plane's sizeimage: videobuf2 rejects a
++// smaller dmabuf at QBUF). The client's block is not written: it can be exactly as large as its
++// sample (the thumbnail FrameDecoder allocates such blocks).
++std::unique_ptr<ConstBitstreamBuffer> copyInput(const ConstBitstreamBuffer& src,
++                                                const std::vector<uint8_t>& csd,
++                                                size_t minCapacity) {
++    std::shared_ptr<C2Allocator> allocator;
++    c2_status_t err = android::GetCodec2PlatformAllocatorStore()->fetchAllocator(
++            android::C2PlatformAllocatorStore::ION, &allocator);
++    if (err != C2_OK || !allocator) {
++        ALOGE("No linear allocator for the csd copy (%d)", err);
++        return nullptr;
+     }
+-
+-    uint8_t* data = static_cast<uint8_t*>(map) + offset;
+-    memmove(data + csd.size(), data, size);
+-    memcpy(data, csd.data(), csd.size());
+-
+-    munmap(map, mapSize);
+-    return true;
++    C2BasicLinearBlockPool pool(allocator);
++    const size_t total = csd.size() + src.size;
++    std::shared_ptr<C2LinearBlock> block;
++    err = pool.fetchLinearBlock(std::max(total, minCapacity),
++                                {C2MemoryUsage::CPU_READ, C2MemoryUsage::CPU_WRITE}, &block);
++    if (err != C2_OK || !block) {
++        ALOGE("Failed to allocate %zu bytes for the csd copy (%d)", total, err);
++        return nullptr;
++    }
++    {
++        C2ReadView in = src.dmabuf.map().get();
++        C2WriteView out = block->map().get();
++        if (in.error() != C2_OK || out.error() != C2_OK || in.capacity() < src.size) {
++            ALOGE("Failed to map buffers for the csd copy (%d/%d)", in.error(), out.error());
++            return nullptr;
++        }
++        memcpy(out.data(), csd.data(), csd.size());
++        memcpy(out.data() + csd.size(), in.data(), src.size);
++    }
++    return std::make_unique<ConstBitstreamBuffer>(src.id, block->share(0, total, C2Fence()), 0,
++                                                  total);
+ }
+ 
+ }  // namespace
+@@ -316,6 +338,8 @@
+         return false;
+     }
+     ALOG_ASSERT(format->fmt.pix_mp.pixelformat == inputPixelFormat);
++    mInputPlaneSize = format->fmt.pix_mp.plane_fmt[0].sizeimage;
++    ALOGI("Input plane size %zu", mInputPlaneSize);
+ 
+     if (mInputQueue->allocateBuffers(kNumInputBuffers, V4L2_MEMORY_DMABUF) == 0) {
+         ALOGE("Failed to allocate input buffer.");
+@@ -536,18 +560,25 @@
+                 return;
+             }
+         }
+-        if (!mPendingCsd.empty()) {
+-            if (!prependToDmabuf(buffer->dmabuf.handle()->data[0], buffer->offset, buffer->size,
+-                                 mPendingCsd)) {
++    }
++
++    // T545: copy the input when held-back parameter sets go in front of it, or when the client's
++    // dmabuf is smaller than the input plane (FrameDecoder, e.g. HEVC Main10 thumbnails).
++    if (!mIsSecure) {
++        const off_t dmabufSize = lseek(buffer->dmabuf.handle()->data[0], 0, SEEK_END);
++        const bool tooSmall =
++                dmabufSize >= 0 && static_cast<size_t>(dmabufSize) < mInputPlaneSize;
++        if (!mPendingCsd.empty() || tooSmall) {
++            std::unique_ptr<ConstBitstreamBuffer> copy =
++                    copyInput(*buffer, mPendingCsd, mInputPlaneSize);
++            if (!copy) {
+                 mTaskRunner->PostTask(FROM_HERE,
+                                       ::base::BindOnce(std::move(decodeCb),
+                                                        VideoDecoder::DecodeStatus::kError));
+                 onError();
+                 return;
+             }
+-            buffer = std::make_unique<ConstBitstreamBuffer>(buffer->id, buffer->dmabuf,
+-                                                            buffer->offset,
+-                                                            buffer->size + mPendingCsd.size());
++            buffer = std::move(copy);
+             mPendingCsd.clear();
+         }
+     }
+--- /build3/venus-a17/orig_n39/V4L2Decoder.h	2026-12-01 00:41:09.516132714 +0200
++++ v4l2/include/v4l2_codec2/v4l2/V4L2Decoder.h	2026-12-01 00:41:09.524132757 +0200
+@@ -161,6 +161,8 @@
+     std::map<size_t, size_t> mBlockIdToV4L2Id;
+ 
+     State mState = State::Idle;
++    // T545: sizeimage of the input plane, the smallest dmabuf the driver accepts at QBUF.
++    size_t mInputPlaneSize = 0;
+ 
+     scoped_refptr<::base::SequencedTaskRunner> mTaskRunner;
+ 

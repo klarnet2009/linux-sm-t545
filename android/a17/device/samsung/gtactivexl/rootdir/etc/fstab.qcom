@@ -1,0 +1,19 @@
+# SPDX-License-Identifier: Apache-2.0
+# /system is mounted by the initramfs, /vendor by first-stage init: A16 reads the DT fstab, A17 reads only this file (the stage-1
+# initramfs hands a copy to first stage as /odm/etc/fstab.qcom, because /vendor is not mounted yet).
+# /data: the userdata partition (p57), given to A17 by the user 09.11 (the A16 data on it was wiped). f2fs as the A16 image made it
+# (make_f2fs -g android, quota, project quota, casefold, compression), unencrypted (first API level 28). "formattable" (A17N40R)
+# formats ONLY a wiped partition (first 4 KiB all 0x00 or 0xff, libcutils partition_wiped; no metadata encryption here), never on a
+# plain mount failure: fresh installs flash a zeroed head of userdata (release userdata wipe tar) and first boot formats it.
+#<src>                        <mnt_point>                  <type> <mnt_flags and options>                                                              <fs_mgr_flags>
+/dev/block/by-name/vendor     /vendor                      ext4   ro,barrier=1,discard                                                                 wait,first_stage_mount
+/dev/block/by-name/userdata   /data                        f2fs   noatime,nosuid,nodev,discard,reserve_root=32768,resgid=1065,fsync_mode=nobarrier     latemount,wait,check,formattable,quota,reservedsize=128M,fscompress
+/dev/block/by-name/apnhlos    /vendor/firmware/apnhlos     vfat   ro,context=u:object_r:firmware_file:s0,shortname=lower,uid=0,gid=1000,dmask=227,fmask=337 wait
+/dev/block/by-name/modem      /vendor/firmware/modem       vfat   ro,context=u:object_r:firmware_file:s0,shortname=lower,uid=0,gid=1000,dmask=227,fmask=337 wait
+/dev/block/by-name/dsp        /mnt/vendor/dsp              ext4   ro,nosuid,nodev,barrier=1                                                            wait
+# persist: only read (sensor registry for the ADSP hub); noload = no journal replay, nothing is ever written to this partition
+/dev/block/by-name/persist    /mnt/vendor/persist          ext4   ro,nosuid,nodev,noatime,noload                                                       wait
+# (bring-up) boot logs that survive any reset: t545-setup.sh log writes only below t545/native/ (the rest of /cache/t545 belongs to the A16 image)
+/dev/block/by-name/cache      /mnt/vendor/t545cache        ext4   noatime,nosuid,nodev,barrier=1                                                       wait
+# fs_mgr writes max_comp_streams unless it is negative; kernel 6.x no longer has that attribute
+/dev/block/zram0              none                         swap   defaults                                                                             zramsize=50%,max_comp_streams=-1

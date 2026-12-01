@@ -1,0 +1,15 @@
+// SPDX-License-Identifier: Apache-2.0
+// T545 QRTR debug tool (not in PRODUCT_PACKAGES)
+cc_binary {
+    name: "t545-qrtr-lookup",
+    vendor: true,
+    srcs: ["qrtr_lookup.c"],
+    cflags: ["-Wall", "-Werror"],
+}
+
+cc_binary {
+    name: "t545-loc-probe",
+    vendor: true,
+    srcs: ["loc_probe.c"],
+    cflags: ["-Wall", "-Werror"],
+}

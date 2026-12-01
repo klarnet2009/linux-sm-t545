@@ -1,0 +1,7 @@
+# SPDX-License-Identifier: Apache-2.0
+# (system_ext private policy: storaged is a private platform type, vendor policy cannot name it)
+# eMMC I/O stats (/sys/block/mmcblk0/stat); the A17 platform policy has no rule for the eMMC block attributes
+allow storaged sysfs_devices_block:dir search;
+allow storaged sysfs_devices_block:file r_file_perms;
+# mmc0:0001/rev (eMMC revision) is plain sysfs
+dontaudit storaged sysfs:file r_file_perms;

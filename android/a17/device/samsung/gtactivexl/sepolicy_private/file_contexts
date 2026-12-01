@@ -1,0 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
+# init.rc makes /data/nfc (nfc:nfc 0770) for the NFC app: NfcEventLog (event_log.binpb) and libnfc-nci NFA_STORAGE (nfaStorage.bin*).
+# The A17 platform file_contexts has no entry any more, so it was system_data_file, which the nfc domain may not write.
+/data/nfc(/.*)?                 u:object_r:nfc_data_file:s0

@@ -1,0 +1,5 @@
+# SPDX-License-Identifier: Apache-2.0
+# V4L2 Codec2 HAL: finds the Venus decoder/encoder nodes by /sys/class/video4linux/video*/name
+r_dir_file(mediacodec, sysfs_v4l2)
+# app memfds handed to the codec HAL (logged as appdomain_tmpfs before memfd_class; mediaswcodec has the same in AOSP)
+allow mediacodec appdomain:memfd_file { getattr map read write };

@@ -1,0 +1,5 @@
+# SPDX-License-Identifier: Apache-2.0
+# multihal + stock SSC sub-HAL: QRTR to the ADSP sensor hub, registry on the persist partition
+allow hal_sensors_default self:qipcrtr_socket create_socket_perms_no_ioctl;
+allow hal_sensors_default mnt_vendor_file:dir search;
+r_dir_file(hal_sensors_default, sensors_persist_file)

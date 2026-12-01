@@ -1,0 +1,17 @@
+A17 tree only (system/core). first_api_level 28 loads cgroups_28.json; kernel 6.19 has no schedtune and the A17
+CgroupSetup() stops at the first failing controller before it creates /sys/fs/cgroup/{apps,system}: no service starts.
+--- a/libprocessgroup/profiles/cgroups_28.json
++++ b/libprocessgroup/profiles/cgroups_28.json
+@@ -1,11 +1,3 @@
+ {
+-  "Cgroups": [
+-    {
+-      "Controller": "schedtune",
+-      "Path": "/dev/stune",
+-      "Mode": "0755",
+-      "UID": "system",
+-      "GID": "system"
+-    }
+-  ]
++  "Cgroups": []
+ }

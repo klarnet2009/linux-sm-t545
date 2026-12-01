@@ -1,0 +1,30 @@
+--- a/v4l2/V4L2Decoder.cpp
++++ b/v4l2/V4L2Decoder.cpp
+@@ -106,13 +106,9 @@
+         return false;
+     }
+ 
+-    struct dma_buf_sync sync = {.flags = DMA_BUF_SYNC_START | DMA_BUF_SYNC_RW};
+-    ioctl(fd, DMA_BUF_IOCTL_SYNC, &sync);
+     uint8_t* data = static_cast<uint8_t*>(map) + offset;
+     memmove(data + csd.size(), data, size);
+     memcpy(data, csd.data(), csd.size());
+-    sync.flags = DMA_BUF_SYNC_END | DMA_BUF_SYNC_RW;
+-    ioctl(fd, DMA_BUF_IOCTL_SYNC, &sync);
+ 
+     munmap(map, mapSize);
+     return true;
+@@ -629,6 +625,13 @@
+         inputBuffer->setPlaneBytesUsed(0, request.buffer->offset + request.buffer->size);
+         std::vector<int> fds;
+         fds.push_back(std::move(request.buffer->dmabuf.handle()->data[0]));
++        // T545: videobuf2 keeps the dmabuf mapped for the device between QBUFs and does not sync
++        // it, and the client fills the buffer through a long-lived CPU mapping. Without this
++        // sync Venus reads stale bytes: small frames decode as "lost slices" / lost references.
++        struct dma_buf_sync sync = {.flags = DMA_BUF_SYNC_START | DMA_BUF_SYNC_WRITE};
++        ioctl(fds[0], DMA_BUF_IOCTL_SYNC, &sync);
++        sync.flags = DMA_BUF_SYNC_END | DMA_BUF_SYNC_WRITE;
++        ioctl(fds[0], DMA_BUF_IOCTL_SYNC, &sync);
+         if (!std::move(*inputBuffer).queueDMABuf(fds)) {
+             ALOGE("%s(): Failed to QBUF to input queue, bitstreamId=%d", __func__, bitstreamId);
+             onError();

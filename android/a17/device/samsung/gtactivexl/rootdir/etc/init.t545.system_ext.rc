@@ -1,0 +1,8 @@
+# SPDX-License-Identifier: Apache-2.0
+# SM-T545 system-side settings (system_ext: run by init itself; a vendor rc runs them as vendor_init, which may not set these)
+
+# the kernel has no /dev/ashmem (memfd answers the ashmem ioctls, mm/shmem.c shim); init.rc sets sys.use_memfd=false in
+# post-fs-data and system_server died in ApplicationSharedMemory ("Failed to create ashmem"); zygote-start runs later
+on zygote-start
+    setprop sys.use_memfd true
+

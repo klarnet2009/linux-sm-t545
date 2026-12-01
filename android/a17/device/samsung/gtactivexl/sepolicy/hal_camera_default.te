@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: Apache-2.0
+# libcamera HAL (camera.libcamera.so in the 2.4 legacy provider): media/V4L2 topology, BPS ISP node, torch, gralloc buffers
+r_dir_file(hal_camera_default, sysfs_v4l2)
+allow hal_camera_default sysfs_leds:dir r_dir_perms;
+allow hal_camera_default sysfs_leds:file rw_file_perms;
+hal_client_domain(hal_camera_default, hal_graphics_allocator)
+vndbinder_use(hal_camera_default)
+get_prop(hal_camera_default, boot_status_prop)
+allow hal_camera_default hal_graphics_composer_default:fd use;
+# torch node /sys/class/leds/white:torch sits below the SM5705 charger device (sysfs_batteryinfo directories)
+allow hal_camera_default sysfs_batteryinfo:dir search;
+# an unset platform property (default_prop area); nothing to read
+dontaudit hal_camera_default default_prop:file r_file_perms;

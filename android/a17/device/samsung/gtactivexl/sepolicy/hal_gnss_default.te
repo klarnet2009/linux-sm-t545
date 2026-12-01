@@ -1,0 +1,3 @@
+# SPDX-License-Identifier: Apache-2.0
+# T545 GNSS HAL: QMI LOC to the modem over QRTR
+allow hal_gnss_default self:qipcrtr_socket create_socket_perms_no_ioctl;

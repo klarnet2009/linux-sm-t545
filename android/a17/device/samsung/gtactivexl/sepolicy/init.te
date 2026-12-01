@@ -1,0 +1,7 @@
+# SPDX-License-Identifier: Apache-2.0
+# mount_all fstab.qcom --early/--late: vfat firmware partitions, persist and cache on /mnt/vendor/*
+allow init mnt_vendor_file:dir mounton;
+# init.rc: write /dev/sys/block/by-name/userdata/queue/discard_max_bytes (eMMC, labeled in genfs_contexts)
+allow init sysfs_devices_block:file w_file_perms;
+# fstab.qcom: the vfat firmware partitions are mounted on /vendor/firmware/{apnhlos,modem} (firmware_file mount points, A17N36)
+allow init firmware_file:dir mounton;

@@ -1,0 +1,16 @@
+diff --git a/service/java/com/android/server/wifi/DeviceConfigFacade.java b/service/java/com/android/server/wifi/DeviceConfigFacade.java
+index 9b44a4d..4d61074 100644
+--- a/service/java/com/android/server/wifi/DeviceConfigFacade.java
++++ b/service/java/com/android/server/wifi/DeviceConfigFacade.java
+@@ -404,8 +404,10 @@ public class DeviceConfigFacade {
+                 "application_qos_policy_api_enabled", true);
+         mAdjustPollRssiIntervalEnabled =
+                 DeviceConfig.getBoolean(NAMESPACE, "adjust_poll_rssi_interval_enabled", false);
++        // T545: default on. The driver (ath10k_snoc, mainline) has no sched_scan, so there is no HW PNO and without SW PNO a
++        // disconnected STA with the screen off never scans again; SW PNO still needs config_wifiSwPnoEnabled (device RRO).
+         mSoftwarePnoEnabled = DeviceConfig.getBoolean(NAMESPACE,
+-                "software_pno_enabled", false);
++                "software_pno_enabled", true);
+         mIncludePasspointSsidsInPnoScans = DeviceConfig.getBoolean(NAMESPACE,
+                 "include_passpoint_ssids_in_pno_scans", true);
+         mHandleRssiOrganicKernelFailuresEnabled = DeviceConfig.getBoolean(NAMESPACE,

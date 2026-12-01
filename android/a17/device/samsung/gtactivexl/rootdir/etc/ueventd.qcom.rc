@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: Apache-2.0
+firmware_directories /vendor/firmware/ /dev/t545fw/
+/dev/dri/*                0666   system      graphics
+/dev/dma_heap/system      0444   system      system
+/dev/media*               0660   system      camera
+/dev/video*               0660   system      camera
+/dev/v4l-subdev*          0660   system      camera
+/dev/cvp-t545-isp         0660   system      camera
+/dev/hw_random            0400   prng_seeder prng_seeder
+/dev/fastrpc-*            0664   system      system
+/dev/pn547                0660   nfc         nfc
