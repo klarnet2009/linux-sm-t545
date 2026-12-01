@@ -1,0 +1,38 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * NFC: NXP PN80T (PN553 controller + P73 eSE), stock pn547@2B on QUP0 se3 (0x88c000, tlmm 41/42) in the decompiled live DT
+ * (stockdt/live.dts ~16756): ven = expander 12, eSE pwr_req = expander 11, pvdd = expander 7, firm = tlmm 108,
+ * irq = tlmm 26 (rising), clk_req = tlmm 89 (not used by the stock driver either); pinctrl "init" = pm660 gpio4 as input
+ * (nfc_clk_default: the chip's CLK_REQ to the PMIC clock buffer). Its se3 pins: qup3, bias-disable, 2 mA (~20512).
+ * The stock nq@28 node is a dead Qualcomm leftover (CONFIG_NFC_NQ off, its pins are other buses here): not used.
+ */
+
+&i2c3 {
+	status = "okay";
+
+	nfc@2b {
+		compatible = "nxp,pn553-t545";
+		reg = <0x2b>;
+		irq-gpios = <&tlmm 26 GPIO_ACTIVE_HIGH>;
+		ven-gpios = <&gpio_exp 12 GPIO_ACTIVE_HIGH>;
+		firmware-gpios = <&tlmm 108 GPIO_ACTIVE_HIGH>;
+		pvdd-gpios = <&gpio_exp 7 GPIO_ACTIVE_HIGH>;
+		ese-pwr-gpios = <&gpio_exp 11 GPIO_ACTIVE_HIGH>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&nfc_clk_req_default>;
+	};
+};
+
+&qup_i2c3_default {
+	drive-strength = <2>;
+	bias-disable;
+};
+
+&pm660_gpios {
+	nfc_clk_req_default: nfc-clk-req-default-state {
+		pins = "gpio4";
+		function = "normal";
+		input-enable;
+		power-source = <1>;
+	};
+};

@@ -1,0 +1,16 @@
+--- a/venus/venc.c
++++ b/venus/venc.c
+@@ -1153,9 +1153,11 @@
+ 		*num_planes = inst->fmt_cap->num_planes;
+ 		*num_buffers = max(*num_buffers, min);
+ 		inst->num_output_bufs = *num_buffers;
++		/* t545: size the aligned frame like venc_try_fmt_common() (S_FMT), not the S_SELECTION crop: a crop width
++		 * below 1280 took the x8 branch (1200x1920: 18.7 MB > the 4 MB S_FMT gave the client, QBUF -EFAULT) */
+ 		sizes[0] = venus_helper_get_framesz(inst->fmt_cap->pixfmt,
+-						    inst->width,
+-						    inst->height);
++						    ALIGN(inst->width, 128),
++						    ALIGN(inst->height, 32));
+ 		sizes[0] = max(sizes[0], inst->output_buf_size);
+ 		inst->output_buf_size = sizes[0];
+ 		break;

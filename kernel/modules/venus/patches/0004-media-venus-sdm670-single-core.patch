@@ -1,0 +1,16 @@
+--- a/venus/core.c	2026-11-29 18:37:11.921510134 +0200
++++ b/venus/core.c	2026-11-29 18:37:11.937510220 +0200
+@@ -915,7 +915,12 @@
+ 	.vcodec_pmdomains = (const char *[]) { "venus", "vcodec0", "vcodec1" },
+ 	.vcodec_pmdomains_num = 3,
+ 	.opp_pmdomain = (const char *[]) { "cx" },
+-	.vcodec_num = 2,
++	/*
++	 * T545: firmware VIDEO.VE.5.0 rejects HFI_PROPERTY_CONFIG_VIDEOCORES_USAGE for an encoder
++	 * session that is put on core 2 while a decoder runs on core 1 ("SessionSetProperty error
++	 * at property 2002"), so keep every session on core 1.
++	 */
++	.vcodec_num = 1,
+ 	.max_load = 3110400,	/* 4096x2160@90 */
+ 	.hfi_version = HFI_VERSION_4XX,
+ 	.vpu_version = VPU_VERSION_AR50,

@@ -1,0 +1,108 @@
+From: klarnet2009 <185848556+klarnet2009@users.noreply.github.com>
+Date: Sun, 8 Nov 2026 20:18:00 +0200
+Subject: [PATCH 18/19] ASoC: qcom: q6asm-dai: limit pre-START prefill and reset pointers on XRUN re-prepare
+
+Queue at most two periods before SNDRV_PCM_TRIGGER_START (queuing the
+entire buffer before RUN stalled playback with the AIDL audio HAL) and
+flush the remainder on trigger START. Also reset queue_ptr, dsp_buf and
+hw_ptr on prepare after XRUN/EOS_DONE so recovery restarts cleanly at
+buffer 0 (LKM938 / A1710).
+---
+diff --git a/sound/soc/qcom/qdsp6/q6asm-dai.c b/sound/soc/qcom/qdsp6/q6asm-dai.c
+index 3d49485bd..c5739b5a9 100644
+--- a/sound/soc/qcom/qdsp6/q6asm-dai.c
++++ b/sound/soc/qcom/qdsp6/q6asm-dai.c
+@@ -225,8 +225,9 @@ static int q6asm_dai_prepare(struct snd_soc_component *component,
+ 
+ 	prtd->pcm_count = snd_pcm_lib_period_bytes(substream);
+ 	/* rate and channels are sent to audio driver */
+-	if (prtd->state == Q6ASM_STREAM_RUNNING) {
+-		/* clear the previous setup if any  */
++	prtd->queue_ptr = runtime->status->hw_ptr;
++	if (prtd->state != Q6ASM_STREAM_IDLE) {
++		/* clear the previous setup if any (also after EOS_DONE: the stream is still open) */
+ 		q6asm_cmd(prtd->audio_client, prtd->stream_id, CMD_CLOSE);
+ 		q6asm_unmap_memory_regions(substream->stream,
+ 					   prtd->audio_client);
+@@ -303,27 +304,42 @@ static int q6asm_dai_prepare(struct snd_soc_component *component,
+ 	return ret;
+ }
+ 
++/*
++ * Queue the periods written since the last call. Before the stream runs at most two: a client that fills the whole buffer
++ * before the start (the AIDL audio HAL) queued all periods before RUN and the DSP returned only two of them, then playback
++ * stalled; with two periods before RUN (tinyplay's start threshold) it played. The rest goes out from trigger START.
++ */
++static int q6asm_dai_queue_playback(struct device *dev, struct q6asm_dai_rtd *prtd,
++				    struct snd_pcm_runtime *runtime, bool running)
++{
++	snd_pcm_uframes_t limit = runtime->control->appl_ptr;
++	int ret;
++
++	if (!running)
++		limit = min(limit, runtime->status->hw_ptr + 2 * runtime->period_size);
++	while (limit > prtd->queue_ptr && limit - prtd->queue_ptr >= runtime->period_size) {
++		ret = q6asm_write_async(prtd->audio_client, prtd->stream_id,
++					prtd->pcm_count, 0, 0, 0);
++		if (ret < 0) {
++			dev_err(dev, "Error queuing playback buffer %d\n", ret);
++			return ret;
++		}
++		prtd->queue_ptr += runtime->period_size;
++	}
++
++	return 0;
++}
++
+ static int q6asm_dai_ack(struct snd_soc_component *component, struct snd_pcm_substream *substream)
+ {
+ 	struct snd_pcm_runtime *runtime = substream->runtime;
+ 	struct q6asm_dai_rtd *prtd = runtime->private_data;
+-	int i, ret = 0, avail_periods;
+ 
+-	if (substream->stream == SNDRV_PCM_STREAM_PLAYBACK && prtd->state == Q6ASM_STREAM_RUNNING) {
+-		avail_periods = (runtime->control->appl_ptr - prtd->queue_ptr)/runtime->period_size;
+-		for (i = 0; i < avail_periods; i++) {
+-			ret = q6asm_write_async(prtd->audio_client, prtd->stream_id,
+-					   prtd->pcm_count, 0, 0, 0);
++	if (substream->stream == SNDRV_PCM_STREAM_PLAYBACK && prtd->state == Q6ASM_STREAM_RUNNING)
++		return q6asm_dai_queue_playback(component->dev, prtd, runtime,
++						runtime->state == SNDRV_PCM_STATE_RUNNING);
+ 
+-			if (ret < 0) {
+-				dev_err(component->dev, "Error queuing playback buffer %d\n", ret);
+-				return ret;
+-			}
+-			prtd->queue_ptr += runtime->period_size;
+-		}
+-	}
+-
+-	return ret;
++	return 0;
+ }
+ 
+ static int q6asm_dai_trigger(struct snd_soc_component *component,
+@@ -339,6 +355,9 @@ static int q6asm_dai_trigger(struct snd_soc_component *component,
+ 	case SNDRV_PCM_TRIGGER_PAUSE_RELEASE:
+ 		ret = q6asm_run_nowait(prtd->audio_client, prtd->stream_id,
+ 				       0, 0, 0);
++		if (!ret && substream->stream == SNDRV_PCM_STREAM_PLAYBACK &&
++		    prtd->state == Q6ASM_STREAM_RUNNING)
++			ret = q6asm_dai_queue_playback(component->dev, prtd, runtime, true);
+ 		break;
+ 	case SNDRV_PCM_TRIGGER_STOP:
+ 		// prtd->state = Q6ASM_STREAM_STOPPED;
+diff --git a/sound/soc/qcom/qdsp6/q6asm.c b/sound/soc/qcom/qdsp6/q6asm.c
+index 22186da98..545ccb499 100644
+--- a/sound/soc/qcom/qdsp6/q6asm.c
++++ b/sound/soc/qcom/qdsp6/q6asm.c
+@@ -527,6 +527,9 @@ int q6asm_map_memory_regions(unsigned int dir, struct audio_client *ac,
+ 		}
+ 	}
+ 	ac->port[dir].num_periods = periods;
++	/* a new mapping (also a re-prepare after an XRUN) starts at buffer 0 */
++	ac->port[dir].dsp_buf = 0;
++	atomic_set(&ac->port[dir].hw_ptr, 0);
+ 
+ 	spin_unlock_irqrestore(&ac->lock, flags);
+ 

@@ -1,0 +1,31 @@
+--- a/venus/vdec.c	2026-11-29 20:41:57.865504850 +0200
++++ b/venus/vdec.c	2026-11-29 20:42:13.269587665 +0200
+@@ -1583,6 +1583,28 @@
+ 	case EVT_SYS_EVENT_CHANGE:
+ 		switch (data->event_type) {
+ 		case HFI_EVENT_DATA_SEQUENCE_CHANGED_SUFFICIENT_BUF_RESOURCES:
++			/*
++			 * T545: before the first capture setup the firmware has no
++			 * output buffers, so "sufficient resources" with a new size
++			 * contradicts itself. Firmware VIDEO.VE.5.0 sends exactly this
++			 * (96x96) after VP8 frames it could not parse ("error in
++			 * parsing CCE_RESULT"). If the session is then continued and
++			 * capture buffers are queued, CPUs stop responding one by one
++			 * and the SoC resets. Stop the session instead.
++			 */
++			mutex_lock(&inst->lock);
++			if (inst->codec_state == VENUS_DEC_STATE_INIT &&
++			    (data->width != inst->out_width ||
++			     data->height != inst->out_height)) {
++				inst->session_error = true;
++				venus_helper_vb2_queue_error(inst);
++				mutex_unlock(&inst->lock);
++				dev_err(dev, "dec: bogus sufficient event %ux%u (session %ux%u), session stopped\n",
++					data->width, data->height,
++					inst->out_width, inst->out_height);
++				break;
++			}
++			mutex_unlock(&inst->lock);
+ 			vdec_event_change(inst, data, true);
+ 			break;
+ 		case HFI_EVENT_DATA_SEQUENCE_CHANGED_INSUFFICIENT_BUF_RESOURCES:

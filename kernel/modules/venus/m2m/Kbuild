@@ -1,0 +1,2 @@
+# SPDX-License-Identifier: GPL-2.0
+obj-m += v4l2-mem2mem.o

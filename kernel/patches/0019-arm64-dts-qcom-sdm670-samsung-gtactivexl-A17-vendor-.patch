@@ -1,0 +1,75 @@
+From: klarnet2009 <185848556+klarnet2009@users.noreply.github.com>
+Date: Mon, 30 Nov 2026 16:34:00 +0200
+Subject: [PATCH 19/19] arm64: dts: qcom: sdm670-samsung-gtactivexl: A17 ext4 vendor and PN80T NFC node
+
+Switch firmware/android/fstab vendor entry to ext4 and drop the separate
+product node (product lives inside system in the native A17 build), and
+enable i2c3 with the NXP PN80T (nxp,pn553-t545) NFC controller node and
+PM660 gpio4 CLK_REQ pinctrl for the out-of-tree pn547-t545 driver (A1711).
+---
+diff --git a/arch/arm64/boot/dts/qcom/sdm670-samsung-gtactivexl.dts b/arch/arm64/boot/dts/qcom/sdm670-samsung-gtactivexl.dts
+--- a/arch/arm64/boot/dts/qcom/sdm670-samsung-gtactivexl.dts
++++ b/arch/arm64/boot/dts/qcom/sdm670-samsung-gtactivexl.dts
+@@ -824,19 +824,13 @@
+ 				vendor {
+ 					compatible = "android,vendor";
+ 					dev = "/dev/block/by-name/vendor";
+-					type = "erofs";
+-					mnt_flags = "ro";
++					type = "ext4";
++					mnt_flags = "ro,barrier=1,discard";
+ 					fsmgr_flags = "wait";
+ 					status = "ok";
+ 				};
+ 
+-				product {
+-					compatible = "android,product";
+-					dev = "/dev/block/by-name/product";
+-					type = "ext4";
+-					mnt_flags = "ro,errors=panic";
+-					fsmgr_flags = "wait";
+-				};
++				/* A17 native build: product is inside system */
+ 			};
+ 		};
+ 	};
+@@ -1037,3 +1031,39 @@
+ 
+ #include "t545-venus.dtsi"
+ #include "t545-otg.dtsi"
++
++/*
++ * NFC (A1711): NXP PN80T (PN553 controller + P73 eSE), stock pn547@2B on QUP0 se3 (0x88c000, tlmm 41/42), as the A16 periph2
++ * t545-nfc.dtsi (/build2/periph2/patches/nfc): ven = expander 12, eSE pwr_req = expander 11, pvdd = expander 7, firm = tlmm 108,
++ * irq = tlmm 26 (rising); pm660 gpio4 = the chip's CLK_REQ to the PMIC clock buffer, input. Driver: out-of-tree pn547-t545.ko
++ * (/build3/nfc-a17), /dev/pn547 with the Samsung pn547 ioctls. The stock nq@28 node is a dead Qualcomm leftover: not used.
++ */
++&i2c3 {
++	status = "okay";
++
++	nfc@2b {
++		compatible = "nxp,pn553-t545";
++		reg = <0x2b>;
++		irq-gpios = <&tlmm 26 GPIO_ACTIVE_HIGH>;
++		ven-gpios = <&gpio_exp 12 GPIO_ACTIVE_HIGH>;
++		firmware-gpios = <&tlmm 108 GPIO_ACTIVE_HIGH>;
++		pvdd-gpios = <&gpio_exp 7 GPIO_ACTIVE_HIGH>;
++		ese-pwr-gpios = <&gpio_exp 11 GPIO_ACTIVE_HIGH>;
++		pinctrl-names = "default";
++		pinctrl-0 = <&nfc_clk_req_default>;
++	};
++};
++
++&qup_i2c3_default {
++	drive-strength = <2>;
++	bias-disable;
++};
++
++&pm660_gpios {
++	nfc_clk_req_default: nfc-clk-req-default-state {
++		pins = "gpio4";
++		function = "normal";
++		input-enable;
++		power-source = <1>;
++	};
++};

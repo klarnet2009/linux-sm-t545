@@ -1,0 +1,38 @@
+From: klarnet2009 <185848556+klarnet2009@users.noreply.github.com>
+Date: Mon, 9 Nov 2026 01:32:00 +0200
+Subject: [PATCH 17/19] arm64: dts: qcom: sdm670-samsung-gtactivexl: add mpss-metadata carveout
+
+Add the no-map mpss-metadata@a0200000 carveout and attach it to &mss_pil
+metadata. Without a dedicated carveout the MSS driver falls back to
+dma_alloc, and AP access while Q6 owns the header authentication buffer
+triggers an XPU violation that resets the SoC immediately after
+"loading mpss" on the native Android 17 build (LKM938 / A1710).
+---
+diff --git a/arch/arm64/boot/dts/qcom/sdm670-samsung-gtactivexl.dts b/arch/arm64/boot/dts/qcom/sdm670-samsung-gtactivexl.dts
+--- a/arch/arm64/boot/dts/qcom/sdm670-samsung-gtactivexl.dts
++++ b/arch/arm64/boot/dts/qcom/sdm670-samsung-gtactivexl.dts
+@@ -88,6 +88,13 @@
+ 			qcom,vmid = <QCOM_SCM_VMID_MSS_MSA>;
+ 		};
+ 
++		/* modem header authentication buffer (as mdata_mem of sdm845): without it the MSS driver uses a dma_alloc buffer, and any AP
++		 * access to it while the Q6 owns it is an XPU violation; the A17 native build reset the SoC right after "loading mpss" */
++		mdata_mem: mpss-metadata@a0200000 {
++			reg = <0 0xa0200000 0 0x4000>;
++			no-map;
++		};
++
+ 
+ 		dfps-data@9e300000 {
+ 			reg = <0 0x9e300000 0 0x100000>;
+@@ -316,6 +323,10 @@
+ 
+ &mss_pil {
+ 	firmware-name = "mba.mbn", "modem.mdt";
++
++	metadata {
++		memory-region = <&mdata_mem>;
++	};
+ };
+ 
+ &wifi {
