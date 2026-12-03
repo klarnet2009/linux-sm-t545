@@ -90,7 +90,7 @@ fi
 # Android mode (t545.android=1): find the "system" partition (system-as-root image), mount it and hand over to Android's init.
 if [ -n "$ANDROID" ]; then
   muic_dump
-  for d in a6f8800.usb a600000.dwc3 88e2000.phy; do echo on > /sys/bus/platform/devices/$d/power/control 2>/dev/null; done
+  # A1718: allow USB runtime PM (t545-usb-recover + &pdic wakeup-source handle cable wake)
   sysdev=""
   for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
     for p in /sys/class/block/mmcblk0p*; do
@@ -225,9 +225,21 @@ EOF
         vdev=""
         for p in /sys/class/block/mmcblk0p*; do grep -q '^PARTNAME=vendor$' "$p/uevent" 2>/dev/null && vdev=/dev/${p##*/}; done
         mkdir -p /mnt/ven /ovl/odm/etc
-        if [ -n "$vdev" ] && mount -t ext4 -o ro,noload "$vdev" /mnt/ven; then
+        vtype=""
+        if [ -n "$vdev" ]; then
+          if mount -t erofs -o ro "$vdev" /mnt/ven 2>/dev/null; then
+            vtype="erofs"
+          elif mount -t ext4 -o ro,noload "$vdev" /mnt/ven 2>/dev/null; then
+            vtype="ext4"
+          fi
+        fi
+        if [ -n "$vtype" ]; then
           { grep -q '^/dev/block/by-name/vendor[[:space:]]' /mnt/ven/etc/fstab.qcom ||
-              echo "/dev/block/by-name/vendor /vendor ext4 ro,barrier=1,discard wait,first_stage_mount"
+              if [ "$vtype" = "erofs" ]; then
+                echo "/dev/block/by-name/vendor /vendor erofs ro wait,first_stage_mount"
+              else
+                echo "/dev/block/by-name/vendor /vendor ext4 ro,barrier=1,discard wait,first_stage_mount"
+              fi
             cat /mnt/ven/etc/fstab.qcom; } > /ovl/odm/etc/fstab.qcom
           umount /mnt/ven
           chmod 644 /ovl/odm/etc/fstab.qcom && mount --bind /ovl/odm /mnt/sys/odm && say "a17: /odm/etc/fstab.qcom for first stage ($(grep -c first_stage_mount /ovl/odm/etc/fstab.qcom) first-stage entries)"

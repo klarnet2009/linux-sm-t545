@@ -20,6 +20,7 @@
 #include <dt-bindings/input/linux-event-codes.h>
 #include <dt-bindings/sound/qcom,q6afe.h>
 #include <dt-bindings/sound/qcom,q6asm.h>
+#include <dt-bindings/sound/qcom,q6voice.h>
 #include <dt-bindings/sound/qcom,q6dsp-lpass-ports.h>
 #include "t545-initrd.dtsi"
 #include "t545-memory.dtsi"
@@ -46,7 +47,7 @@
 		#size-cells = <2>;
 		ranges;
 
-		bootargs = "consoleblank=0 quiet loglevel=3 clk_ignore_unused pd_ignore_unused arm-smmu.disable_bypass=0 rdinit=/init";
+		bootargs = "consoleblank=0 quiet loglevel=3 arm-smmu.disable_bypass=0 rdinit=/init";
 
 		/* bring-up bisect: the chain loader clears this when the search is over (the initramfs reboots while it is 1) */
 		t545,bisect = <1>;
@@ -168,6 +169,12 @@
 };
 
 &soc {
+	/* RPMh sleep stats SRAM: verified at 0xc3f0000 (offset_addr 0xc3f0004 in stock dt0.dts, matches sdm845.dtsi) */
+	sram@c3f0000 {
+		compatible = "qcom,sdm845-rpmh-stats";
+		reg = <0 0x0c3f0000 0 0x400>;
+	};
+
 	/* LK arms the apps watchdog; the driver pets it when it finds it running (WDOG_HW_RUNNING) */
 	watchdog@17980000 {
 		compatible = "qcom,apss-wdt-sdm845", "qcom,kpss-wdt";
@@ -600,13 +607,12 @@
 	};
 };
 
-/* touch (FTS1BA90 @0x49 on se9): avdd = pm660l L6 (3.0-3.3 V), dvdd = pm660 L11 (1.8 V); kept on so that the controller answers */
+/* touch (FTS1BA90 @0x49 on se9): avdd = pm660l L6 (3.0-3.3 V), dvdd = pm660 L11 (1.8 V); gated by fts1ba90-t545 panel follower / PM */
 &apps_rsc {
 	regulators-0 {
 		vreg_l11a_1p8: ldo11 {
 			regulator-min-microvolt = <1800000>;
 			regulator-max-microvolt = <1800000>;
-			regulator-always-on;
 		};
 	};
 
@@ -614,7 +620,6 @@
 		vreg_l6b_3p3: ldo6 {
 			regulator-min-microvolt = <3008000>;
 			regulator-max-microvolt = <3300000>;
-			regulator-always-on;
 		};
 	};
 };
@@ -747,6 +752,9 @@
 		compatible = "st,fts1ba90-t545";
 		reg = <0x49>;
 		interrupts-extended = <&tlmm 123 IRQ_TYPE_LEVEL_LOW>;
+		vdd-supply = <&vreg_l11a_1p8>;
+		avdd-supply = <&vreg_l6b_3p3>;
+		panel = <&panel>;
 		touchscreen-size-x = <1200>;
 		touchscreen-size-y = <1920>;
 	};
@@ -792,6 +800,7 @@
 		reg = <0x56>;
 		interrupts-extended = <&tlmm 79 IRQ_TYPE_LEVEL_LOW>;
 		vdd-supply = <&wacom_3v3>;
+		panel = <&panel>;
 		wacom,max-x = <21658>;
 		wacom,max-y = <13536>;
 		wacom,max-pressure = <4095>;
@@ -1010,6 +1019,8 @@
 		reset-gpios = <&tlmm 99 GPIO_ACTIVE_LOW>;
 		vddio-supply = <&vreg_l14a_1p8>;
 		vdda-supply = <&cam_front_avdd>;
+		/* no separate DVDD switch in the stock camera dtsi: the core rail comes up with AVDD */
+		vddd-supply = <&cam_front_avdd>;
 		/* mounted at 270 degrees: no rotation property, see the rear camera; camera_hal.yaml has it */
 		orientation = <0>;
 
@@ -1065,5 +1076,320 @@
 		function = "normal";
 		input-enable;
 		power-source = <1>;
+	};
+};
+
+/*
+ * A1715 polish:
+ * 1. Mark S2MM005 PDIC (13-0033, IRQ TLMM 38) as wakeup-source for s2idle USB/PDIC wakeup.
+ * 2. Goodix GW32J1 fingerprint sensor secure-mode platform node (OOT t545-goodix-fp.ko):
+ *    SPI15 (spi@a9c000, TLMM GPIO 81-84) is XPU-locked to TrustZone and MUST NOT be touched by Linux.
+ *    Only power (gpio_exp 6), reset (gpio_exp 15), and IRQ (TLMM 5) are exposed here.
+ */
+&pdic {
+	wakeup-source;
+};
+
+&tlmm {
+	fp_irq_active: fp-irq-active-state {
+		pins = "gpio5";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+	};
+
+	fp_irq_suspend: fp-irq-suspend-state {
+		pins = "gpio5";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-pull-down;
+	};
+};
+
+/ {
+	goodix_fp: goodix-fp {
+		compatible = "goodix,fingerprint";
+		goodix,chip_id = "GW32J1";
+		goodix,orient = <0>;
+		pwr-gpios = <&gpio_exp 6 GPIO_ACTIVE_HIGH>;
+		reset-gpios = <&gpio_exp 15 GPIO_ACTIVE_HIGH>;
+		irq-gpios = <&tlmm 5 GPIO_ACTIVE_HIGH>;
+		pinctrl-names = "default", "sleep", "idle";
+		pinctrl-0 = <&fp_irq_suspend>;
+		pinctrl-1 = <&fp_irq_suspend>;
+		pinctrl-2 = <&fp_irq_active>;
+		status = "okay";
+	};
+};
+
+/*
+ * A1717: LTE data plane (Qualcomm IPA v3.5.1, OOT ipa.ko + rmnet.ko) and
+ * CSFB voice audio FE (VoiceMMode1 -> pcmC0D5, OOT q6voice*.ko).
+ * Placed after t545-disable.dtsi, t545-mic.dtsi, and t545-headset.dtsi so
+ * &ipa is enabled while existing PCM indices (pcmC0D0..D4) stay unchanged.
+ */
+&ipa {
+	firmware-name = "ipa_fws.mdt";
+	qcom,gsi-loader = "self";
+	status = "okay";
+};
+
+/ {
+	sound {
+		voicemmode1-dai-link {
+			link-name = "VoiceMMode1";
+
+			cpu {
+				sound-dai = <&q6voicedai VOICEMMODE1>;
+			};
+		};
+	};
+};
+
+/*
+ * A1718: passive thermal trips (85C / 95C) binding cpufreq-cpu0 (LITTLE) and cpufreq-cpu6 (BIG).
+ */
+/ {
+	thermal-zones {
+		cpu0-thermal {
+			trips {
+				cpu0_alert0: trip-point0 {
+					temperature = <85000>;
+					hysteresis = <2000>;
+					type = "passive";
+				};
+				cpu0_alert1: trip-point2 {
+					temperature = <95000>;
+					hysteresis = <2000>;
+					type = "passive";
+				};
+			};
+			cooling-maps {
+				map0 {
+					trip = <&cpu0_alert0>;
+					cooling-device = <&cpu0 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
+				};
+				map1 {
+					trip = <&cpu0_alert1>;
+					cooling-device = <&cpu0 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
+				};
+			};
+		};
+		cpu1-thermal {
+			trips {
+				cpu1_alert0: trip-point0 {
+					temperature = <85000>;
+					hysteresis = <2000>;
+					type = "passive";
+				};
+				cpu1_alert1: trip-point2 {
+					temperature = <95000>;
+					hysteresis = <2000>;
+					type = "passive";
+				};
+			};
+			cooling-maps {
+				map0 {
+					trip = <&cpu1_alert0>;
+					cooling-device = <&cpu0 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
+				};
+				map1 {
+					trip = <&cpu1_alert1>;
+					cooling-device = <&cpu0 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
+				};
+			};
+		};
+		cpu2-thermal {
+			trips {
+				cpu2_alert0: trip-point0 {
+					temperature = <85000>;
+					hysteresis = <2000>;
+					type = "passive";
+				};
+				cpu2_alert1: trip-point2 {
+					temperature = <95000>;
+					hysteresis = <2000>;
+					type = "passive";
+				};
+			};
+			cooling-maps {
+				map0 {
+					trip = <&cpu2_alert0>;
+					cooling-device = <&cpu0 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
+				};
+				map1 {
+					trip = <&cpu2_alert1>;
+					cooling-device = <&cpu0 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
+				};
+			};
+		};
+		cpu3-thermal {
+			trips {
+				cpu3_alert0: trip-point0 {
+					temperature = <85000>;
+					hysteresis = <2000>;
+					type = "passive";
+				};
+				cpu3_alert1: trip-point2 {
+					temperature = <95000>;
+					hysteresis = <2000>;
+					type = "passive";
+				};
+			};
+			cooling-maps {
+				map0 {
+					trip = <&cpu3_alert0>;
+					cooling-device = <&cpu0 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
+				};
+				map1 {
+					trip = <&cpu3_alert1>;
+					cooling-device = <&cpu0 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
+				};
+			};
+		};
+		cpu4-thermal {
+			trips {
+				cpu4_alert0: trip-point0 {
+					temperature = <85000>;
+					hysteresis = <2000>;
+					type = "passive";
+				};
+				cpu4_alert1: trip-point2 {
+					temperature = <95000>;
+					hysteresis = <2000>;
+					type = "passive";
+				};
+			};
+			cooling-maps {
+				map0 {
+					trip = <&cpu4_alert0>;
+					cooling-device = <&cpu0 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
+				};
+				map1 {
+					trip = <&cpu4_alert1>;
+					cooling-device = <&cpu0 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
+				};
+			};
+		};
+		cpu5-thermal {
+			trips {
+				cpu5_alert0: trip-point0 {
+					temperature = <85000>;
+					hysteresis = <2000>;
+					type = "passive";
+				};
+				cpu5_alert1: trip-point2 {
+					temperature = <95000>;
+					hysteresis = <2000>;
+					type = "passive";
+				};
+			};
+			cooling-maps {
+				map0 {
+					trip = <&cpu5_alert0>;
+					cooling-device = <&cpu0 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
+				};
+				map1 {
+					trip = <&cpu5_alert1>;
+					cooling-device = <&cpu0 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
+				};
+			};
+		};
+		cluster0-thermal {
+			trips {
+				cluster0_alert0: trip-point0 {
+					temperature = <85000>;
+					hysteresis = <2000>;
+					type = "passive";
+				};
+				cluster0_alert1: trip-point2 {
+					temperature = <95000>;
+					hysteresis = <2000>;
+					type = "passive";
+				};
+			};
+			cooling-maps {
+				map0 {
+					trip = <&cluster0_alert0>;
+					cooling-device = <&cpu0 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
+				};
+				map1 {
+					trip = <&cluster0_alert1>;
+					cooling-device = <&cpu0 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
+				};
+			};
+		};
+		cpu6-thermal {
+			trips {
+				cpu6_alert0: trip-point0 {
+					temperature = <85000>;
+					hysteresis = <2000>;
+					type = "passive";
+				};
+				cpu6_alert1: trip-point2 {
+					temperature = <95000>;
+					hysteresis = <2000>;
+					type = "passive";
+				};
+			};
+			cooling-maps {
+				map0 {
+					trip = <&cpu6_alert0>;
+					cooling-device = <&cpu6 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
+				};
+				map1 {
+					trip = <&cpu6_alert1>;
+					cooling-device = <&cpu6 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
+				};
+			};
+		};
+		cpu7-thermal {
+			trips {
+				cpu7_alert0: trip-point0 {
+					temperature = <85000>;
+					hysteresis = <2000>;
+					type = "passive";
+				};
+				cpu7_alert1: trip-point2 {
+					temperature = <95000>;
+					hysteresis = <2000>;
+					type = "passive";
+				};
+			};
+			cooling-maps {
+				map0 {
+					trip = <&cpu7_alert0>;
+					cooling-device = <&cpu6 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
+				};
+				map1 {
+					trip = <&cpu7_alert1>;
+					cooling-device = <&cpu6 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
+				};
+			};
+		};
+		cluster1-thermal {
+			trips {
+				cluster1_alert0: trip-point0 {
+					temperature = <85000>;
+					hysteresis = <2000>;
+					type = "passive";
+				};
+				cluster1_alert1: trip-point2 {
+					temperature = <95000>;
+					hysteresis = <2000>;
+					type = "passive";
+				};
+			};
+			cooling-maps {
+				map0 {
+					trip = <&cluster1_alert0>;
+					cooling-device = <&cpu6 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
+				};
+				map1 {
+					trip = <&cluster1_alert1>;
+					cooling-device = <&cpu6 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
+				};
+			};
+		};
 	};
 };

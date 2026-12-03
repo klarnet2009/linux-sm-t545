@@ -442,6 +442,151 @@ static void trx(u64 v)
 	tr(b);
 }
 
+static int seq_b(const u8 *s, const u8 *lim, const char *lit)
+{
+	while (*lit) {
+		if (s >= lim || *s != (u8)*lit)
+			return 0;
+		s++;
+		lit++;
+	}
+	return s < lim && *s == 0;
+}
+
+static int is_serial_ch(u8 c)
+{
+	return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+	       (c >= '0' && c <= '9') || c == '_' || c == '-';
+}
+
+/*
+ * Copy androidboot.serialno=<val> from ABL's FDT (/chosen/bootargs) at fdt_addr
+ * into our DTB's pre-padded serial slot (SERIAL_OFF, SERIAL_MAX).
+ * Keeps the compiled-in fallback ("1234567") if ABL's FDT or token is absent/invalid.
+ */
+static void patch_serial(u8 *dtb, u64 fdt_addr)
+{
+#if defined(SERIAL_OFF) && defined(SERIAL_MAX) && (SERIAL_MAX > 0)
+	if ((u64)SERIAL_OFF + (u64)SERIAL_MAX > DSZ)
+		return;
+	if (!sane(fdt_addr) || fdt_addr > 0x1ff000000UL)
+		return;
+	const u8 *d = (const u8 *)fdt_addr;
+	if (be32(d) != 0xd00dfeedu)
+		return;
+	u32 total = be32(d + 4);
+	u32 so = be32(d + 8);
+	u32 ss = be32(d + 12);
+	u32 ver = be32(d + 20);
+	u32 szs = be32(d + 32);
+	u32 szdt = be32(d + 36);
+	if (total < 40u || total > 0x400000u || ver < 16u)
+		return;
+	if (so < 40u || so >= total || (so & 3u))
+		return;
+	if (ss < 40u || ss >= total)
+		return;
+	u32 struct_end = (ver >= 17u && szdt && szdt <= total - so) ? (so + szdt) : total;
+	u32 strs_end = (szs && szs <= total - ss) ? (ss + szs) : total;
+	const u8 *p = d + so;
+	const u8 *end = d + struct_end;
+	const u8 *strs = d + ss;
+	const u8 *slim = d + strs_end;
+	int depth = 0;
+	int in_chosen = 0;
+
+	while (p + 4 <= end) {
+		u32 t = be32(p);
+		p += 4;
+		if (t == 1u) {
+			const u8 *name = p;
+			while (p < end && *p)
+				p++;
+			if (p >= end)
+				return;
+			u32 nlen = (u32)(p - name);
+			u32 adv = (nlen + 1u + 3u) & ~3u;
+			if (adv < nlen + 1u || adv > (u32)(end - name))
+				return;
+			p = name + adv;
+			depth++;
+			if (depth == 2)
+				in_chosen = seq_b(name, name + nlen + 1u, "chosen");
+		} else if (t == 2u) {
+			if (depth == 2)
+				in_chosen = 0;
+			if (depth <= 0)
+				return;
+			depth--;
+		} else if (t == 3u) {
+			if ((u32)(end - p) < 8u)
+				return;
+			u32 len = be32(p);
+			u32 no = be32(p + 4);
+			p += 8;
+			u32 alen = (len + 3u) & ~3u;
+			if (alen < len || alen > (u32)(end - p))
+				return;
+			const u8 *val = p;
+			p += alen;
+			if (depth != 2 || !in_chosen)
+				continue;
+			if (no >= strs_end - ss)
+				continue;
+			if (!seq_b(strs + no, slim, "bootargs"))
+				continue;
+			static const char key[] = "androidboot.serialno=";
+			const u32 klen = 21u;
+			const u8 *found = 0;
+			u32 found_len = 0;
+			u32 maxl = SERIAL_MAX < 24u ? SERIAL_MAX : 24u;
+			for (u32 i = 0; i + klen < len; i++) {
+				if (i > 0 && val[i - 1] != ' ' && val[i - 1] != '\t' && val[i - 1] != 0)
+					continue;
+				u32 j = 0;
+				while (j < klen && val[i + j] == (u8)key[j])
+					j++;
+				if (j != klen)
+					continue;
+				u32 vs = i + klen;
+				u32 ve = vs;
+				while (ve < len && val[ve] != ' ' && val[ve] != '\t' &&
+				       val[ve] != 0 && val[ve] != '\r' && val[ve] != '\n')
+					ve++;
+				u32 vlen = ve - vs;
+				if (vlen < 4u || vlen > maxl)
+					continue;
+				int ok = 1;
+				for (u32 k = 0; k < vlen; k++)
+					if (!is_serial_ch(val[vs + k])) {
+						ok = 0;
+						break;
+					}
+				if (ok) {
+					found = val + vs;
+					found_len = vlen;
+				}
+			}
+			if (found) {
+				for (u32 k = 0; k < found_len; k++)
+					dtb[SERIAL_OFF + k] = found[k];
+				for (u32 k = found_len; k < SERIAL_MAX; k++)
+					dtb[SERIAL_OFF + k] = ' ';
+				tr("stub: serialno patched from ABL\n");
+			}
+			return;
+		} else if (t == 4u) {
+			/* FDT_NOP */
+		} else {
+			break;
+		}
+	}
+#else
+	(void)dtb;
+	(void)fdt_addr;
+#endif
+}
+
 extern char _image_end[], _start[];
 
 static void line(const char *k, u64 v, int digits) { ps(k); ps(" "); px(v, digits); ps("\n"); }
@@ -769,6 +914,7 @@ go:
 		tr("stub: build " STR(BUILD_ID) " entry pc "); trx(pcv); tr(" x0 "); trx(x0); tr("\n");
 		tr("stub: ticks start "); trx(t_start); tr(" logic "); trx(t_sm); tr(" go "); trx(t_go); tr(" wait "); trx(now()); tr(clean ? " clean\n" : " not clean\n");
 	}
+	patch_serial((u8 *)(pcv + DOFF), x0);
 	/* 20 s to read (photograph) this screen only after a boot that did not end cleanly (panic, hang, watchdog) */
 	ps(clean ? "jumping ...\n" : "previous boot did not end in a clean reboot: 20 s to read this screen, then jumping ...\n");
 	wait_s(frq, bisect ? 3 : clean ? 0 : 20);

@@ -31,7 +31,7 @@ GROUPS = [
     ("cpufreq", ["cpufreq@17d43000", "lmh@17d70800", "lmh@17d78800"]),
     ("thermal", ["thermal-sensor@c263000", "thermal-sensor@c265000"]),
     ("misc", ["qfprom@784000", "regulator@ff1000"]),
-    ("remote", ["remoteproc@8300000", "ipa@1e40000"]),
+    ("remote", ["remoteproc@8300000"]),  # ipa@1e40000 enabled directly in A1717 DTS
     ("pinctrl", ["pinctrl@3400000"]),
     ("adsp", ["remoteproc@62400000"]),
     ("wifi", ["remoteproc@4080000", "wifi@18800000"]),
@@ -98,8 +98,34 @@ def main():
     else:
         print("#define PROT_OFF 0")
         print("#define PROT_N 0")
+    ba_cand = [k for k in props if k[1] == "bootargs" and k[0].endswith("/chosen")]
+    serial_off = 0
+    serial_max = 0
+    if ba_cand:
+        boff, bln = props[ba_cand[0]]
+        ba = b[boff:boff + bln]
+        key = b"androidboot.serialno="
+        search_pos = 0
+        while True:
+            pos = ba.find(key, search_pos)
+            if pos < 0:
+                break
+            if pos == 0 or ba[pos - 1] in (0x20, 0x09, 0x00):
+                vstart = pos + len(key)
+                i = vstart
+                while i < len(ba) and ba[i] not in (0x00, 0x20, 0x09):
+                    i += 1
+                while i < len(ba) and ba[i] == 0x20:
+                    i += 1
+                slot = (i - vstart - 1) if (i < len(ba) and ba[i] != 0) else (i - vstart)
+                if slot > 0:
+                    serial_off = boff + vstart
+                    serial_max = slot
+            search_pos = pos + 1
     print("#define NGROUPS %d" % len(GROUPS))
     print("#define BISECT_OFF %#x" % bis_off)
+    print("#define SERIAL_OFF %#x" % serial_off)
+    print("#define SERIAL_MAX %d" % serial_max)
     print("static const char gname[NGROUPS][10] = {%s};" % ",".join('"%s"' % n[:9] for n, _ in GROUPS))
     print("static const unsigned short gstart[NGROUPS + 1] = {%s};" % ",".join(str(s) for s in starts))
     print("static const unsigned int goff[%d] = {%s};" % (len(offs), ",".join("%#x" % o for o in offs)))
