@@ -1,0 +1,267 @@
+From: klarnet2009 <185848556+klarnet2009@users.noreply.github.com>
+Date: Thu, 3 Dec 2026 13:35:00 +0200
+Subject: [PATCH 23/25] Input: wacom-w9019-t545: add PM callbacks and drm_panel_follower
+
+Power-manage the Wacom W9019 digitizer in lockstep with the display panel via drm_panel_follower and system PM callbacks.
+---
+--- a/drivers/input/touchscreen/wacom-w9019-t545.c
++++ b/drivers/input/touchscreen/wacom-w9019-t545.c
+@@ -10,8 +10,13 @@
+ #include <linux/input.h>
+ #include <linux/interrupt.h>
+ #include <linux/module.h>
++#include <linux/mutex.h>
+ #include <linux/of.h>
++#include <linux/pm.h>
+ #include <linux/regulator/consumer.h>
++#include <linux/workqueue.h>
++
++#include <drm/drm_panel.h>
+ 
+ #define W9019_REPORT_LEN	14
+ #define W9019_CMD_STOP		0x30
+@@ -20,6 +25,12 @@
+ struct w9019 {
+ 	struct i2c_client *client;
+ 	struct input_dev *input;
++	struct regulator *vdd;
++	struct mutex pm_lock;
++	struct work_struct resume_work;
++	struct drm_panel_follower panel_follower;
++	bool is_panel_follower;
++	bool suspended;
+ 	u32 max_x, max_y;	/* digitizer units before the axis change */
+ 	bool x_invert, y_invert, xy_switch;
+ 	bool in_range;
+@@ -40,6 +51,141 @@
+ 	w->in_range = false;
+ }
+ 
++static int w9019_start_scan(struct w9019 *w)
++{
++	u8 cmd;
++	int ret;
++
++	/* stop, then start the scan as the stock driver does */
++	cmd = W9019_CMD_STOP;
++	i2c_master_send(w->client, &cmd, 1);
++	msleep(60);
++	cmd = W9019_CMD_START;
++	ret = i2c_master_send(w->client, &cmd, 1);
++	if (ret != 1)
++		return ret < 0 ? ret : -EIO;
++	msleep(60);
++	return 0;
++}
++
++static int w9019_power_off(struct w9019 *w)
++{
++	u8 cmd = W9019_CMD_STOP;
++
++	mutex_lock(&w->pm_lock);
++	if (w->suspended) {
++		mutex_unlock(&w->pm_lock);
++		return 0;
++	}
++
++	disable_irq(w->client->irq);
++	if (w->in_range)
++		w9019_release(w);
++	i2c_master_send(w->client, &cmd, 1);
++	regulator_disable(w->vdd);
++	w->suspended = true;
++	mutex_unlock(&w->pm_lock);
++	return 0;
++}
++
++static int w9019_power_on(struct w9019 *w)
++{
++	int ret;
++
++	mutex_lock(&w->pm_lock);
++	if (!w->suspended) {
++		mutex_unlock(&w->pm_lock);
++		return 0;
++	}
++
++	ret = regulator_enable(w->vdd);
++	if (ret) {
++		dev_err(&w->client->dev, "vdd enable failed: %d\n", ret);
++		mutex_unlock(&w->pm_lock);
++		return ret;
++	}
++	msleep(200);
++
++	ret = w9019_start_scan(w);
++	if (ret) {
++		msleep(50);
++		ret = w9019_start_scan(w);
++	}
++	if (ret) {
++		dev_err(&w->client->dev, "resume start scan failed: %d\n", ret);
++		regulator_disable(w->vdd);
++		mutex_unlock(&w->pm_lock);
++		return ret;
++	}
++
++	enable_irq(w->client->irq);
++	w->suspended = false;
++	mutex_unlock(&w->pm_lock);
++	return 0;
++}
++
++static void w9019_resume_work(struct work_struct *work)
++{
++	struct w9019 *w = container_of(work, struct w9019, resume_work);
++
++	w9019_power_on(w);
++}
++
++static int w9019_panel_prepared(struct drm_panel_follower *follower)
++{
++	struct w9019 *w = container_of(follower, struct w9019, panel_follower);
++
++	schedule_work(&w->resume_work);
++	return 0;
++}
++
++static int w9019_panel_unpreparing(struct drm_panel_follower *follower)
++{
++	struct w9019 *w = container_of(follower, struct w9019, panel_follower);
++
++	cancel_work_sync(&w->resume_work);
++	return w9019_power_off(w);
++}
++
++static const struct drm_panel_follower_funcs w9019_panel_follower_funcs = {
++	.panel_prepared = w9019_panel_prepared,
++	.panel_unpreparing = w9019_panel_unpreparing,
++};
++
++static int w9019_suspend(struct device *dev)
++{
++	struct w9019 *w = dev_get_drvdata(dev);
++
++	cancel_work_sync(&w->resume_work);
++	return w9019_power_off(w);
++}
++
++static int w9019_resume(struct device *dev)
++{
++	struct w9019 *w = dev_get_drvdata(dev);
++
++	if (w->is_panel_follower)
++		return 0;
++	return w9019_power_on(w);
++}
++
++static DEFINE_SIMPLE_DEV_PM_OPS(w9019_pm_ops, w9019_suspend, w9019_resume);
++
++static void w9019_devm_vdd_off(void *data)
++{
++	struct w9019 *w = data;
++
++	if (!w->suspended)
++		regulator_disable(w->vdd);
++}
++
++static void w9019_devm_cancel_work(void *data)
++{
++	struct w9019 *w = data;
++
++	cancel_work_sync(&w->resume_work);
++}
++
+ static irqreturn_t w9019_irq(int irq, void *data)
+ {
+ 	struct w9019 *w = data;
+@@ -90,16 +236,18 @@
+ static int w9019_probe(struct i2c_client *client)
+ {
+ 	struct device *dev = &client->dev;
+-	struct regulator *vdd;
+ 	struct w9019 *w;
+ 	u32 max_pressure = 4095, max_height = 255, max_tilt = 63;
+-	u8 cmd;
+ 	int ret;
+ 
+ 	w = devm_kzalloc(dev, sizeof(*w), GFP_KERNEL);
+ 	if (!w)
+ 		return -ENOMEM;
+ 	w->client = client;
++	mutex_init(&w->pm_lock);
++	INIT_WORK(&w->resume_work, w9019_resume_work);
++	i2c_set_clientdata(client, w);
++
+ 	w->max_x = 21658;
+ 	w->max_y = 13536;
+ 	device_property_read_u32(dev, "wacom,max-x", &w->max_x);
+@@ -111,13 +259,9 @@
+ 	w->y_invert = device_property_read_bool(dev, "wacom,y-invert");
+ 	w->xy_switch = device_property_read_bool(dev, "wacom,xy-switch");
+ 
+-	vdd = devm_regulator_get(dev, "vdd");
+-	if (IS_ERR(vdd))
+-		return dev_err_probe(dev, PTR_ERR(vdd), "vdd\n");
+-	ret = regulator_enable(vdd);
+-	if (ret)
+-		return ret;
+-	msleep(200);
++	w->vdd = devm_regulator_get(dev, "vdd");
++	if (IS_ERR(w->vdd))
++		return dev_err_probe(dev, PTR_ERR(w->vdd), "vdd\n");
+ 
+ 	w->input = devm_input_allocate_device(dev);
+ 	if (!w->input)
+@@ -137,20 +281,34 @@
+ 	input_set_abs_params(w->input, ABS_TILT_Y, -max_tilt, max_tilt, 0, 0);
+ 	__set_bit(INPUT_PROP_DIRECT, w->input->propbit);
+ 
+-	/* stop, then start the scan as the stock driver does */
+-	cmd = W9019_CMD_STOP;
+-	i2c_master_send(client, &cmd, 1);
+-	msleep(60);
+-	cmd = W9019_CMD_START;
+-	ret = i2c_master_send(client, &cmd, 1);
+-	if (ret != 1)
+-		return dev_err_probe(dev, ret < 0 ? ret : -EIO, "start scan\n");
+-	msleep(60);
++	ret = regulator_enable(w->vdd);
++	if (ret)
++		return ret;
++	ret = devm_add_action_or_reset(dev, w9019_devm_vdd_off, w);
++	if (ret)
++		return ret;
++	msleep(200);
++
++	ret = w9019_start_scan(w);
++	if (ret)
++		return dev_err_probe(dev, ret, "start scan\n");
+ 
+ 	ret = devm_request_threaded_irq(dev, client->irq, NULL, w9019_irq, IRQF_ONESHOT, "w9019-t545", w);
+ 	if (ret)
+ 		return dev_err_probe(dev, ret, "irq\n");
+ 
++	ret = devm_add_action_or_reset(dev, w9019_devm_cancel_work, w);
++	if (ret)
++		return ret;
++
++	if (drm_is_panel_follower(dev)) {
++		w->panel_follower.funcs = &w9019_panel_follower_funcs;
++		ret = devm_drm_panel_add_follower(dev, &w->panel_follower);
++		if (ret)
++			return dev_err_probe(dev, ret, "panel follower\n");
++		w->is_panel_follower = true;
++	}
++
+ 	return input_register_device(w->input);
+ }
+ 
+@@ -164,6 +322,7 @@
+ 	.driver = {
+ 		.name = "w9019-t545",
+ 		.of_match_table = w9019_of_match,
++		.pm = pm_sleep_ptr(&w9019_pm_ops),
+ 	},
+ 	.probe = w9019_probe,
+ };

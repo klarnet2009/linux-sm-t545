@@ -1,0 +1,268 @@
+From: klarnet2009 <185848556+klarnet2009@users.noreply.github.com>
+Date: Thu, 3 Dec 2026 13:35:00 +0200
+Subject: [PATCH 24/25] Input: fts1ba90-t545: add regulator control, PM, and drm_panel_follower
+
+Gate FTS1BA90 touchscreen regulators and IRQ on panel blank/unblank via drm_panel_follower and system PM callbacks.
+---
+--- a/drivers/input/touchscreen/fts1ba90-t545.c
++++ b/drivers/input/touchscreen/fts1ba90-t545.c
+@@ -11,7 +11,13 @@
+ #include <linux/input/mt.h>
+ #include <linux/interrupt.h>
+ #include <linux/module.h>
++#include <linux/mutex.h>
+ #include <linux/of.h>
++#include <linux/pm.h>
++#include <linux/regulator/consumer.h>
++#include <linux/workqueue.h>
++
++#include <drm/drm_panel.h>
+ 
+ #define FTS_EVENT_SIZE		8
+ #define FTS_FIFO_MAX		32
+@@ -38,6 +44,13 @@
+ struct fts_t545 {
+ 	struct i2c_client *client;
+ 	struct input_dev *input;
++	struct regulator *vdd;
++	struct regulator *avdd;
++	struct mutex pm_lock;
++	struct work_struct resume_work;
++	struct drm_panel_follower panel_follower;
++	bool is_panel_follower;
++	bool suspended;
+ };
+ 
+ static int fts_read(struct i2c_client *c, u8 reg, u8 *buf, int len)
+@@ -74,10 +87,12 @@
+ {
+ 	int x = swap_xy ? ry : rx, y = swap_xy ? rx : ry;
+ 
+-	x = clamp(x, 0, 1199);
+-	y = clamp(y, 0, 1919);
+-	*px = inv_x ? 1199 - x : x;
+-	*py = inv_y ? 1919 - y : y;
++	if (inv_x)
++		x = 1199 - x;
++	if (inv_y)
++		y = 1919 - y;
++	*px = clamp(x, 0, 1199);
++	*py = clamp(y, 0, 1919);
+ }
+ 
+ static irqreturn_t fts_irq(int irq, void *data)
+@@ -173,6 +188,155 @@
+ 	return fts_write(c, cmd, 1);
+ }
+ 
++static int fts_power_enable(struct fts_t545 *ts)
++{
++	int ret;
++
++	ret = regulator_enable(ts->vdd);
++	if (ret)
++		return ret;
++	usleep_range(1000, 2000);
++	ret = regulator_enable(ts->avdd);
++	if (ret) {
++		regulator_disable(ts->vdd);
++		return ret;
++	}
++	msleep(30);
++	return 0;
++}
++
++static void fts_power_disable(struct fts_t545 *ts)
++{
++	regulator_disable(ts->avdd);
++	usleep_range(1000, 2000);
++	regulator_disable(ts->vdd);
++}
++
++static void fts_release_all(struct fts_t545 *ts)
++{
++	int i;
++
++	for (i = 0; i < FTS_FINGER_MAX; i++) {
++		input_mt_slot(ts->input, i);
++		input_mt_report_slot_state(ts->input, MT_TOOL_FINGER, false);
++	}
++	input_mt_sync_frame(ts->input);
++	input_sync(ts->input);
++}
++
++static int fts_power_off(struct fts_t545 *ts)
++{
++	mutex_lock(&ts->pm_lock);
++	if (ts->suspended) {
++		mutex_unlock(&ts->pm_lock);
++		return 0;
++	}
++
++	disable_irq(ts->client->irq);
++	fts_release_all(ts);
++	fts_power_disable(ts);
++	ts->suspended = true;
++	mutex_unlock(&ts->pm_lock);
++	return 0;
++}
++
++static int fts_power_on(struct fts_t545 *ts)
++{
++	int ret;
++
++	mutex_lock(&ts->pm_lock);
++	if (!ts->suspended) {
++		mutex_unlock(&ts->pm_lock);
++		return 0;
++	}
++
++	ret = fts_power_enable(ts);
++	if (ret) {
++		dev_err(&ts->client->dev, "power enable failed: %d\n", ret);
++		mutex_unlock(&ts->pm_lock);
++		return ret;
++	}
++
++	ret = fts_start(ts);
++	if (ret) {
++		msleep(30);
++		ret = fts_start(ts);
++	}
++	if (ret) {
++		dev_err(&ts->client->dev, "resume start failed: %d\n", ret);
++		fts_power_disable(ts);
++		mutex_unlock(&ts->pm_lock);
++		return ret;
++	}
++
++	enable_irq(ts->client->irq);
++	ts->suspended = false;
++	mutex_unlock(&ts->pm_lock);
++	return 0;
++}
++
++static void fts_resume_work(struct work_struct *work)
++{
++	struct fts_t545 *ts = container_of(work, struct fts_t545, resume_work);
++
++	fts_power_on(ts);
++}
++
++static int fts_panel_prepared(struct drm_panel_follower *follower)
++{
++	struct fts_t545 *ts = container_of(follower, struct fts_t545, panel_follower);
++
++	schedule_work(&ts->resume_work);
++	return 0;
++}
++
++static int fts_panel_unpreparing(struct drm_panel_follower *follower)
++{
++	struct fts_t545 *ts = container_of(follower, struct fts_t545, panel_follower);
++
++	cancel_work_sync(&ts->resume_work);
++	return fts_power_off(ts);
++}
++
++static const struct drm_panel_follower_funcs fts_panel_follower_funcs = {
++	.panel_prepared = fts_panel_prepared,
++	.panel_unpreparing = fts_panel_unpreparing,
++};
++
++static int fts_suspend(struct device *dev)
++{
++	struct fts_t545 *ts = dev_get_drvdata(dev);
++
++	cancel_work_sync(&ts->resume_work);
++	return fts_power_off(ts);
++}
++
++static int fts_resume(struct device *dev)
++{
++	struct fts_t545 *ts = dev_get_drvdata(dev);
++
++	if (ts->is_panel_follower)
++		return 0;
++	return fts_power_on(ts);
++}
++
++static DEFINE_SIMPLE_DEV_PM_OPS(fts_pm_ops, fts_suspend, fts_resume);
++
++static void fts_devm_power_off(void *data)
++{
++	struct fts_t545 *ts = data;
++
++	if (!ts->suspended)
++		fts_power_disable(ts);
++}
++
++static void fts_devm_cancel_work(void *data)
++{
++	struct fts_t545 *ts = data;
++
++	cancel_work_sync(&ts->resume_work);
++}
++
+ static int fts_probe(struct i2c_client *client)
+ {
+ 	struct device *dev = &client->dev;
+@@ -184,8 +348,17 @@
+ 	if (!ts)
+ 		return -ENOMEM;
+ 	ts->client = client;
++	mutex_init(&ts->pm_lock);
++	INIT_WORK(&ts->resume_work, fts_resume_work);
+ 	i2c_set_clientdata(client, ts);
+ 
++	ts->vdd = devm_regulator_get(dev, "vdd");
++	if (IS_ERR(ts->vdd))
++		return dev_err_probe(dev, PTR_ERR(ts->vdd), "vdd\n");
++	ts->avdd = devm_regulator_get(dev, "avdd");
++	if (IS_ERR(ts->avdd))
++		return dev_err_probe(dev, PTR_ERR(ts->avdd), "avdd\n");
++
+ 	device_property_read_u32(dev, "touchscreen-size-x", &max_x);
+ 	device_property_read_u32(dev, "touchscreen-size-y", &max_y);
+ 
+@@ -203,6 +376,13 @@
+ 	if (ret)
+ 		return ret;
+ 
++	ret = fts_power_enable(ts);
++	if (ret)
++		return dev_err_probe(dev, ret, "power enable\n");
++	ret = devm_add_action_or_reset(dev, fts_devm_power_off, ts);
++	if (ret)
++		return ret;
++
+ 	ret = fts_start(ts);
+ 	if (ret)
+ 		return ret;
+@@ -211,6 +391,18 @@
+ 	if (ret)
+ 		return dev_err_probe(dev, ret, "irq\n");
+ 
++	ret = devm_add_action_or_reset(dev, fts_devm_cancel_work, ts);
++	if (ret)
++		return ret;
++
++	if (drm_is_panel_follower(dev)) {
++		ts->panel_follower.funcs = &fts_panel_follower_funcs;
++		ret = devm_drm_panel_add_follower(dev, &ts->panel_follower);
++		if (ret)
++			return dev_err_probe(dev, ret, "panel follower\n");
++		ts->is_panel_follower = true;
++	}
++
+ 	return input_register_device(ts->input);
+ }
+ 
+@@ -224,6 +416,7 @@
+ 	.driver = {
+ 		.name = "fts1ba90-t545",
+ 		.of_match_table = fts_of_match,
++		.pm = pm_sleep_ptr(&fts_pm_ops),
+ 	},
+ 	.probe = fts_probe,
+ };

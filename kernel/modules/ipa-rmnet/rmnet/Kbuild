@@ -1,0 +1,8 @@
+# SPDX-License-Identifier: GPL-2.0
+obj-m			+=	rmnet.o
+
+rmnet-y			:=	rmnet_config.o \
+				rmnet_vnd.o \
+				rmnet_handlers.o \
+				rmnet_map_data.o \
+				rmnet_map_command.o

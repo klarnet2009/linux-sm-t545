@@ -8,6 +8,8 @@ cp -a /build2/venus/mod /build3/venus-a17/mod
 patch -d /build3/venus-a17/mod -p1 < /build3/venus-a17/0003-media-venus-venc-queue_setup-aligned-size.patch
 patch -d /build3/venus-a17/mod -p1 < /build3/venus-a17/0004-media-venus-sdm670-single-core.patch
 patch -d /build3/venus-a17/mod -p1 < /build3/venus-a17/0005-media-venus-vdec-reject-bogus-sufficient-event.patch
+patch -d /build3/venus-a17/mod -p1 < /build3/venus-a17/0006-media-venus-vdec-hevc-profile-ctrl.patch
+patch -d /build3/venus-a17/mod -p1 < /build3/venus-a17/0007-media-venus-sdm670-freq-table.patch
 cd /build3/venus-a17/mod
 find . \( -name '*.o' -o -name '*.ko' -o -name '*.mod' -o -name '*.mod.c' -o -name '.*.cmd' -o -name modules.order -o -name Module.symvers \) -delete
 export PATH=/build/lineage/prebuilts/clang/host/linux-x86/clang-r547379/bin:$PATH

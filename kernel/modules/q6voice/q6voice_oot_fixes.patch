@@ -1,0 +1,103 @@
+diff -ruN a/q6cvp.c b/q6cvp.c
+--- a/q6cvp.c	2026-12-02 00:52:48.705211956 +0200
++++ b/q6cvp.c	2026-12-02 00:52:48.953213365 +0200
+@@ -168,7 +168,7 @@
+ 					     u16 tx_port, u16 rx_port,
+ 					     u32 tx_topo, u32 rx_topo)
+ {
+-	struct vss_ivocproc_cmd_create_full_control_session_v2_cmd cmd;
++	struct vss_ivocproc_cmd_create_full_control_session_v2_cmd cmd = { 0 };
+ 
+ 	cmd.hdr.pkt_size = sizeof(cmd);
+ 	cmd.hdr.opcode = VSS_IVOCPROC_CMD_CREATE_FULL_CONTROL_SESSION_V2;
+@@ -195,7 +195,7 @@
+ 	 * According to downstream, the v3 parameters are the exact same, with
+ 	 * the only difference being the opcode.
+ 	 */
+-	struct vss_ivocproc_cmd_create_full_control_session_v2_cmd cmd;
++	struct vss_ivocproc_cmd_create_full_control_session_v2_cmd cmd = { 0 };
+ 
+ 	cmd.hdr.pkt_size = sizeof(cmd);
+ 	cmd.hdr.opcode = VSS_IVOCPROC_CMD_CREATE_FULL_CONTROL_SESSION_V3;
+@@ -216,7 +216,7 @@
+ 
+ int q6cvp_send_channel_info(struct q6voice_session *cvp, bool is_tx)
+ {
+-	struct vss_icommon_cmd_set_param_v2_cmd cmd;
++	struct vss_icommon_cmd_set_param_v2_cmd cmd = { 0 };
+ 
+ 	cmd.hdr.pkt_size = offsetof(struct vss_icommon_cmd_set_param_v2_cmd, param_data.channel_info)
+ 			 + sizeof(struct vss_param_vocproc_dev_channel_info);
+@@ -239,8 +239,8 @@
+ 
+ 	cmd.param_data.channel_info.bits_per_sample = 16;
+ 
+-	q6dsp_map_channels(cmd.param_data.channel_info.channel_mapping,
+-			   cmd.param_data.channel_info.num_channels);
++	q6dsp_map_channels(cmd.param_data.media_format_info.channel_mapping,
++			   cmd.param_data.media_format_info.num_channels);
+ 
+ 	return q6voice_common_send(cvp, &cmd.hdr);
+ }
+@@ -248,7 +248,7 @@
+ 
+ int q6cvp_send_media_format(struct q6voice_session *cvp, int port_id, bool is_tx)
+ {
+-	struct vss_icommon_cmd_set_param_v2_cmd cmd;
++	struct vss_icommon_cmd_set_param_v2_cmd cmd = { 0 };
+ 
+ 	cmd.hdr.pkt_size = offsetof(struct vss_icommon_cmd_set_param_v2_cmd, param_data.media_format_info)
+ 			 + sizeof(struct vss_param_endpoint_media_format_info);
+diff -ruN a/q6mvm.c b/q6mvm.c
+--- a/q6mvm.c	2026-12-02 00:52:48.709211979 +0200
++++ b/q6mvm.c	2026-12-02 00:52:48.953213365 +0200
+@@ -72,7 +72,7 @@
+ 
+ static int q6mvm_set_dual_control(struct q6voice_session *mvm)
+ {
+-	struct vss_imvm_cmd_set_policy_dual_control_cmd cmd;
++	struct vss_imvm_cmd_set_policy_dual_control_cmd cmd = { 0 };
+ 
+ 	cmd.hdr.pkt_size = sizeof(cmd);
+ 	cmd.hdr.opcode = VSS_IMVM_CMD_SET_POLICY_DUAL_CONTROL;
+@@ -84,7 +84,7 @@
+ 
+ struct q6voice_session *q6mvm_session_create(enum q6voice_path_type path)
+ {
+-	struct vss_imvm_cmd_create_control_session_cmd cmd;
++	struct vss_imvm_cmd_create_control_session_cmd cmd = { 0 };
+ 	struct q6voice_session *mvm;
+ 	const char *session_name;
+ 	int ret;
+@@ -114,7 +114,7 @@
+ int q6mvm_attach(struct q6voice_session *mvm, struct q6voice_session *cvp,
+ 		 bool state)
+ {
+-	struct vss_imvm_cmd_attach_vocproc_cmd cmd;
++	struct vss_imvm_cmd_attach_vocproc_cmd cmd = { 0 };
+ 
+ 	cmd.hdr.pkt_size = sizeof(cmd);
+ 	cmd.hdr.opcode = state ? VSS_IMVM_CMD_ATTACH_VOCPROC : VSS_IMVM_CMD_DETACH_VOCPROC;
+diff -ruN a/q6voice.c b/q6voice.c
+--- a/q6voice.c	2026-12-02 00:52:48.737212137 +0200
++++ b/q6voice.c	2026-12-02 00:52:48.953213365 +0200
+@@ -52,8 +52,8 @@
+ 	struct q6voice_session *cvp;
+ 
+ 	cvp = q6cvp_session_create_v3(type, tx_port, rx_port, tx_topo, rx_topo);
+-	if (cvp == NULL)
+-		return NULL;
++	if (IS_ERR(cvp))
++		return cvp;
+ 
+ 	q6cvp_send_channel_info(cvp, false);
+ 	q6cvp_send_channel_info(cvp, true);
+@@ -136,7 +136,7 @@
+ 
+ 	mutex_lock(&p->lock);
+ 	if (!p->runtime) {
+-		p->runtime = kzalloc(sizeof(*p), GFP_KERNEL);
++		p->runtime = kzalloc(sizeof(*p->runtime), GFP_KERNEL);
+ 		if (!p->runtime) {
+ 			ret = -ENOMEM;
+ 			goto out;

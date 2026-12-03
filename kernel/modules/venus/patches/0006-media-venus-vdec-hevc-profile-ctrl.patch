@@ -1,0 +1,44 @@
+--- a/venus/vdec_ctrls.c	2026-10-21 18:53:30.067732650 +0300
++++ b/venus/vdec_ctrls.c	2026-12-02 00:43:51.626159838 +0200
+@@ -23,6 +23,7 @@
+ 	case V4L2_CID_MPEG_VIDEO_MPEG4_PROFILE:
+ 	case V4L2_CID_MPEG_VIDEO_VP8_PROFILE:
+ 	case V4L2_CID_MPEG_VIDEO_VP9_PROFILE:
++	case V4L2_CID_MPEG_VIDEO_HEVC_PROFILE:
+ 		ctr->profile = ctrl->val;
+ 		break;
+ 	case V4L2_CID_MPEG_VIDEO_H264_LEVEL:
+@@ -60,6 +61,7 @@
+ 	case V4L2_CID_MPEG_VIDEO_MPEG4_PROFILE:
+ 	case V4L2_CID_MPEG_VIDEO_VP8_PROFILE:
+ 	case V4L2_CID_MPEG_VIDEO_VP9_PROFILE:
++	case V4L2_CID_MPEG_VIDEO_HEVC_PROFILE:
+ 		ret = venus_helper_get_profile_level(inst, &profile, &level);
+ 		if (!ret)
+ 			ctr->profile = profile;
+@@ -98,7 +100,7 @@
+ 	struct v4l2_ctrl *ctrl;
+ 	int ret;
+ 
+-	ret = v4l2_ctrl_handler_init(&inst->ctrl_handler, 12);
++	ret = v4l2_ctrl_handler_init(&inst->ctrl_handler, 13);
+ 	if (ret)
+ 		return ret;
+ 
+@@ -159,6 +161,16 @@
+ 	if (ctrl)
+ 		ctrl->flags |= V4L2_CTRL_FLAG_VOLATILE;
+ 
++	ctrl = v4l2_ctrl_new_std_menu(&inst->ctrl_handler, &vdec_ctrl_ops,
++		V4L2_CID_MPEG_VIDEO_HEVC_PROFILE,
++		V4L2_MPEG_VIDEO_HEVC_PROFILE_MAIN_10,
++		~((1 << V4L2_MPEG_VIDEO_HEVC_PROFILE_MAIN) |
++		  (1 << V4L2_MPEG_VIDEO_HEVC_PROFILE_MAIN_STILL_PICTURE) |
++		  (1 << V4L2_MPEG_VIDEO_HEVC_PROFILE_MAIN_10)),
++		V4L2_MPEG_VIDEO_HEVC_PROFILE_MAIN);
++	if (ctrl)
++		ctrl->flags |= V4L2_CTRL_FLAG_VOLATILE;
++
+ 	v4l2_ctrl_new_std(&inst->ctrl_handler, &vdec_ctrl_ops,
+ 		V4L2_CID_MPEG_VIDEO_DECODER_MPEG4_DEBLOCK_FILTER, 0, 1, 1, 0);
+ 

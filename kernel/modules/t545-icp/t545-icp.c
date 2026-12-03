@@ -31,6 +31,7 @@
 #include <linux/uaccess.h>
 #include <linux/vmalloc.h>
 #include <linux/wait.h>
+#include <linux/workqueue.h>
 
 #include "t545-isp.h"
 
@@ -104,6 +105,9 @@ struct t545_icp {
 	void *fw_va;
 	phys_addr_t fw_phys;
 	size_t fw_size;
+	void *fw_elf;
+	size_t fw_elf_size;
+	int irq;
 	struct iommu_domain *domain;
 	u32 *shmem;
 	dma_addr_t shmem_iova;
@@ -118,9 +122,10 @@ struct t545_icp {
 	struct mutex lock;		/* one frame at a time: the work buffer and the BPS handle are shared */
 	u32 bps;			/* firmware BPS handle */
 	bool bps_ok;
-	bool need_boot;			/* A5 stopped (system suspend) or hung: boot it again on the next ioctl */
-	struct t545_isp_lsc lsc;	/* lens shading grid of T545_ISP_IOC_SET_LSC */
-	u32 lsc_lut[2 * 17 * 13];	/* its BPS LUTs for the current frame */
+	bool need_boot;			/* A5 stopped (idle/suspend) or hung: boot it again on the next ioctl */
+	bool pm_active;			/* pm_runtime ref held while A5/clocks are active */
+	struct delayed_work idle_work;	/* power down A5/clocks/GDSCs when idle */
+	u32 lsc_lut[2 * 17 * 13];	/* BPS LSC LUTs for the current frame */
 	void __iomem *bps_regs;
 	void __iomem *camnoc, *cpas_top;
 	u32 cfg[6];			/* geometry of the last accepted CONFIG_IO (w, h, fmt, bayer, in stride, out stride) */
@@ -232,6 +237,11 @@ static int hfi_wait(struct t545_icp *icp, u32 type, unsigned int ms)
 	return -ETIMEDOUT;
 }
 
+static void icp_free_fw_elf(void *data)
+{
+	vfree(data);
+}
+
 static int icp_load_fw(struct t545_icp *icp)
 {
 	const struct firmware *fw = NULL;
@@ -240,29 +250,36 @@ static int icp_load_fw(struct t545_icp *icp)
 	const char *name = "CAMERA_ICP.elf";
 	const u8 *data;
 	void *buf = NULL;
+	bool from_cache = false;
 	size_t size;
 	int i, ret;
 
-	of_property_read_string(icp->dev->of_node, "firmware-name", &name);
-	ret = firmware_request_nowarn(&fw, name, icp->dev);
-	if (!ret) {
-		data = fw->data;
-		size = fw->size;
+	if (icp->fw_elf) {
+		data = icp->fw_elf;
+		size = icp->fw_elf_size;
+		from_cache = true;
 	} else {
-		/* boot-time insmod (init.target.rc): the image is on the vendor partition, outside firmware_class.path */
-		char *path = kasprintf(GFP_KERNEL, "/vendor/firmware/%s", name);
-		ssize_t n;
+		of_property_read_string(icp->dev->of_node, "firmware-name", &name);
+		ret = firmware_request_nowarn(&fw, name, icp->dev);
+		if (!ret) {
+			data = fw->data;
+			size = fw->size;
+		} else {
+			/* boot-time insmod (init.target.rc): the image is on the vendor partition, outside firmware_class.path */
+			char *path = kasprintf(GFP_KERNEL, "/vendor/firmware/%s", name);
+			ssize_t n;
 
-		if (!path)
-			return -ENOMEM;
-		n = kernel_read_file_from_path(path, 0, &buf, SZ_16M, NULL, READING_FIRMWARE);
-		kfree(path);
-		if (n < 0) {
-			dev_err(icp->dev, "%s: request_firmware %d, /vendor/firmware %zd\n", name, ret, n);
-			return n;
+			if (!path)
+				return -ENOMEM;
+			n = kernel_read_file_from_path(path, 0, &buf, SZ_16M, NULL, READING_FIRMWARE);
+			kfree(path);
+			if (n < 0) {
+				dev_err(icp->dev, "%s: request_firmware %d, /vendor/firmware %zd\n", name, ret, n);
+				return n;
+			}
+			data = buf;
+			size = n;
 		}
-		data = buf;
-		size = n;
 	}
 	eh = (const void *)data;
 	ret = -EINVAL;
@@ -281,7 +298,22 @@ static int icp_load_fw(struct t545_icp *icp)
 		memcpy(icp->fw_va + ph->p_vaddr, data + ph->p_offset, ph->p_filesz);
 	}
 	wmb();
-	dev_info(icp->dev, "%s%s: %zu bytes, %u segments copied to %pa (IOVA 0)\n", buf ? "/vendor/firmware/" : "", name,
+	if (!from_cache) {
+		void *copy = vmalloc(size);
+
+		if (copy) {
+			memcpy(copy, data, size);
+			ret = devm_add_action_or_reset(icp->dev, icp_free_fw_elf, copy);
+			if (!ret) {
+				icp->fw_elf = copy;
+				icp->fw_elf_size = size;
+			}
+		} else {
+			dev_warn(icp->dev, "unable to cache %zu-byte firmware ELF in RAM\n", size);
+		}
+	}
+	dev_info(icp->dev, "%s%s: %zu bytes, %u segments copied to %pa (IOVA 0)\n",
+		 from_cache ? "cached " : (buf ? "/vendor/firmware/" : ""), name,
 		 size, eh->e_phnum, &icp->fw_phys);
 	ret = 0;
 out:
@@ -340,6 +372,9 @@ static void icp_stop_cpu(struct t545_icp *icp)
 	if (!icp->cpu_on)
 		return;
 	writel(0, icp->sierra + A5_A2HOSTINTEN);
+	/* ensure icp_isr() is not running before clocks/GDSCs are gated */
+	if (icp->irq > 0)
+		synchronize_irq(icp->irq);
 	writel(0, icp->sierra + HFI_INIT_REQUEST);
 	if (readl_poll_timeout(icp->sierra + A5_STATUS, v, v & STATUS_WFI, 1000, 500000))
 		dev_warn(icp->dev, "A5 not in WFI (%#x), stopping anyway\n", v);
@@ -461,9 +496,9 @@ static void set_desc(u32 *d, u32 fmt, u32 w, u32 h, u32 s0, u32 h0, u32 s1, u32 
 #define BPS_BASE	0x0ac6f000
 #define BPS_SPAN	0x8000
 static int snap_ms, snap_lo = 0x6f08, snap_len = 0x70;
-module_param(snap_ms, int, 0644);
-module_param(snap_lo, int, 0644);
-module_param(snap_len, int, 0644);
+module_param(snap_ms, int, 0444);
+module_param(snap_lo, int, 0444);
+module_param(snap_len, int, 0444);
 
 /* read BPS registers (clocks and GDSCs are held on by this module) while a frame is stuck */
 static void bps_snap(struct t545_icp *icp)
@@ -1046,9 +1081,9 @@ static void icp_experiments(struct t545_icp *icp, u32 bps)
 /* ---- /dev/t545-isp: frames on demand through the BPS handle created at probe (the recipe of autocfg=1) ---- */
 
 static int isp_ov = 8, isp_maxw = 448;
-module_param(isp_ov, int, 0644);
+module_param(isp_ov, int, 0600);
 MODULE_PARM_DESC(isp_ov, "stripe fetch margin, pixels");
-module_param(isp_maxw, int, 0644);
+module_param(isp_maxw, int, 0600);
 MODULE_PARM_DESC(isp_maxw, "max fetched stripe width (RGB path breaks above ~480)");
 
 struct isp_dbuf {
@@ -1167,9 +1202,9 @@ static void isp_program_colour(struct t545_icp *icp, const struct t545_isp_frame
  * isp_iq = words of the firmware IQ settings (BpsIQSettings offsets) on top of the driver's defaults
  */
 static char isp_poke[512], isp_iq[256], isp_st[256];
-module_param_string(isp_poke, isp_poke, sizeof(isp_poke), 0644);
-module_param_string(isp_iq, isp_iq, sizeof(isp_iq), 0644);
-module_param_string(isp_st, isp_st, sizeof(isp_st), 0644);	/* words of the striping buffer */
+module_param_string(isp_poke, isp_poke, sizeof(isp_poke), 0444);
+module_param_string(isp_iq, isp_iq, sizeof(isp_iq), 0444);
+module_param_string(isp_st, isp_st, sizeof(isp_st), 0444);	/* words of the striping buffer */
 
 static void isp_apply_spec(const char *spec, u32 span, void (*put)(void *ctx, u32 off, u32 val), void *ctx)
 {
@@ -1207,7 +1242,7 @@ static void isp_apply_poke(struct t545_icp *icp)
 /* debug: isp_dump=<off>,<len> prints that BPS register range after every frame */
 static unsigned int isp_dump[2];
 static int isp_dump_n;
-module_param_array(isp_dump, uint, &isp_dump_n, 0644);
+module_param_array(isp_dump, uint, &isp_dump_n, 0444);
 
 static void isp_dump_regs(struct t545_icp *icp)
 {
@@ -1439,10 +1474,13 @@ static void isp_build_programs(struct t545_icp *icp, const u16 *curves, const u3
 	pa[1] = n;
 }
 
-static int isp_process(struct t545_icp *icp, struct t545_isp_frame *f)
+static void icp_shutdown(struct t545_icp *icp, bool pc_prep);
+
+static int isp_process(struct t545_icp *icp, struct t545_isp_frame *f, const struct t545_isp_lsc *lsc_cfg)
 {
 	u32 w = f->width, h = f->height, ist = f->in_stride, ost = f->out_stride, iova = icp->work_iova;
-	u32 in_bytes, y_bytes, uv_bytes, a_in, a_y, a_uv, geo[6];
+	u64 in_bytes, y_bytes, uv_bytes;
+	u32 a_in, a_y, a_uv, geo[6];
 	struct isp_dbuf ib = {}, ob = {};
 	u8 *w8 = (u8 *)icp->work;
 	bool gamma = f->flags & T545_ISP_F_GAMMA, lsc, bl;
@@ -1456,7 +1494,8 @@ static int isp_process(struct t545_icp *icp, struct t545_isp_frame *f)
 	if (w < 64 || h < 64 || w > 8192 || h > 8192 || ((w | h) & 1) || f->bayer > 3 ||
 	    (f->in_format != T545_ISP_FMT_MIPI10 && f->in_format != T545_ISP_FMT_RAW8))
 		return -EINVAL;
-	if (ist < (f->in_format == T545_ISP_FMT_MIPI10 ? DIV_ROUND_UP(w * 10, 8) : w) || ost < w)
+	if (ist < (f->in_format == T545_ISP_FMT_MIPI10 ? DIV_ROUND_UP(w * 10, 8) : w) || ist > 32768 ||
+	    ost < w || ost > 32768)
 		return -EINVAL;
 	if (gamma) {
 		if (copy_from_user(curves, u64_to_user_ptr(f->gamma_ptr), sizeof(curves)))
@@ -1465,9 +1504,16 @@ static int isp_process(struct t545_icp *icp, struct t545_isp_frame *f)
 			if (curves[n] > 0x3ff)
 				return -EINVAL;
 	}
-	in_bytes = ist * h;
-	y_bytes = ost * h;
-	uv_bytes = ost * (h / 2);
+	in_bytes = (u64)ist * h;
+	y_bytes = (u64)ost * h;
+	uv_bytes = (u64)ost * (h / 2);
+
+	lsc = (lsc_cfg->flags & T545_ISP_LSC_F_ON) && isp_lsc_geometry(w, h, &lgeo);
+	bl = lsc && (f->flags & T545_ISP_F_WB_OFF);
+	nst = lsc ? isp_lsc_stripes(w, &lgeo) : DIV_ROUND_UP(w, max(isp_maxw - 2 * isp_ov, 64));
+	/* WK_CDMPROG - WK_STRIP = 32768 bytes -> 0x178 + 90 * 0x15c = 31696 bytes max */
+	if (!nst || nst > 90)
+		return -EINVAL;
 
 	if (f->in_fd >= 0) {
 		ret = isp_dbuf_get(icp, f->in_fd, DMA_TO_DEVICE, &ib);
@@ -1527,11 +1573,15 @@ static int isp_process(struct t545_icp *icp, struct t545_isp_frame *f)
 		set_desc(d + IMG_DESC_WORDS, 20 /* LINEAR_NV12 */, w, h, ost, h, ost, h / 2);
 		wmb();
 		n = icp_async(icp, icp->bps, 1 /* BPS_CONFIG_IO */, iova + WK_BPS_IO);
-		if (n <= 0 || icp->msg[7]) {
+		if (n < 8 || icp->msg[7]) {
 			memset(icp->cfg, 0, sizeof(icp->cfg));
-			f->fw_status = n > 0 ? icp->msg[7] : 0;
+			f->fw_status = n >= 8 ? icp->msg[7] : 0;
 			ret = n <= 0 ? -ETIMEDOUT : -EIO;
-			icp->need_boot |= n <= 0;	/* no answer at all: the A5 is gone */
+			if (n <= 0) {
+				/* stop hung A5/BPS before unmapping dma-bufs */
+				icp_shutdown(icp, false);
+				icp->need_boot = true;
+			}
 			goto out;
 		}
 		memcpy(icp->cfg, geo, sizeof(geo));
@@ -1539,9 +1589,6 @@ static int isp_process(struct t545_icp *icp, struct t545_isp_frame *f)
 			 f->in_format, f->bayer, ist, ost);
 	}
 
-	lsc = (icp->lsc.flags & T545_ISP_LSC_F_ON) && isp_lsc_geometry(w, h, &lgeo);
-	bl = lsc && (f->flags & T545_ISP_F_WB_OFF);
-	nst = lsc ? isp_lsc_stripes(w, &lgeo) : DIV_ROUND_UP(w, max(isp_maxw - 2 * isp_ov, 64));
 	bps_build_striping(w8 + WK_STRIP, w, h, nst, isp_ov, lsc ? lgeo.step : 0);
 	memset(w8 + WK_IQ, 0, WK_STRIP - WK_IQ);
 	put32(w8 + WK_IQ, 0x108, 1);	/* demosaic */
@@ -1554,7 +1601,7 @@ static int isp_process(struct t545_icp *icp, struct t545_isp_frame *f)
 	}
 	if (lsc) {
 		isp_lsc_program(icp, w8 + WK_IQ, w8 + WK_STRIP, nst, &lgeo);
-		isp_lsc_luts(&icp->lsc, w, h, &lgeo, icp->lsc_lut);
+		isp_lsc_luts(lsc_cfg, w, h, &lgeo, icp->lsc_lut);
 	}
 	if (bl)
 		isp_lin_black(icp, f->wb_off, w8 + WK_IQ, lin_lut);
@@ -1584,8 +1631,15 @@ static int isp_process(struct t545_icp *icp, struct t545_isp_frame *f)
 	f->hw_us = ktime_us_delta(ktime_get(), t0);
 	if (n <= 0) {
 		memset(icp->cfg, 0, sizeof(icp->cfg));
-		ret = -ETIMEDOUT;
+		/* stop hung A5/BPS before unmapping dma-buf IOVAs */
+		icp_shutdown(icp, false);
 		icp->need_boot = true;
+		ret = -ETIMEDOUT;
+		goto out;
+	}
+	if (n < 8) {
+		memset(icp->cfg, 0, sizeof(icp->cfg));
+		ret = -EIO;
 		goto out;
 	}
 	f->fw_status = icp->msg[7];
@@ -1616,7 +1670,7 @@ static int icp_boot(struct t545_icp *icp);
  * frame path checks one of them (camnoc_axi and cpas_ahb are on while the BPS works). camnoc_qos=0 only logs them.
  */
 static int camnoc_qos;
-module_param(camnoc_qos, int, 0644);
+module_param(camnoc_qos, int, 0600);
 
 static const struct { u32 off, mask, val; } camnoc_qos_regs[] = {
 	{ 0x0030, 0, 0x22222222 }, { 0x0034, 0, 0x22222222 }, { 0x0038, 0x07, 0x02 },	/* CDM */
@@ -1661,9 +1715,58 @@ static void camnoc_qos_check(struct t545_icp *icp)
 	dev_info(icp->dev, "CAMNOC: %s QoS programmed\n", camnoc_qos ? "stock" : "reset");
 }
 
-static long isp_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
+#define ISP_IDLE_MS	2000
+
+struct isp_ctx {
+	struct t545_icp *icp;
+	struct t545_isp_lsc lsc;
+};
+
+static void icp_idle_work(struct work_struct *work)
+{
+	struct t545_icp *icp = container_of(work, struct t545_icp, idle_work.work);
+
+	mutex_lock(&icp->lock);
+	if (icp->pm_active) {
+		if (icp->cpu_on)
+			icp_shutdown(icp, true);
+		icp->need_boot = true;
+		pm_runtime_put_sync(icp->dev);
+		icp->pm_active = false;
+		dev_info(icp->dev, "ICP idle: A5 and clocks powered down\n");
+	}
+	mutex_unlock(&icp->lock);
+}
+
+static int isp_open(struct inode *inode, struct file *file)
 {
 	struct t545_icp *icp = container_of(file->private_data, struct t545_icp, misc);
+	struct isp_ctx *ctx = kzalloc(sizeof(*ctx), GFP_KERNEL);
+
+	if (!ctx)
+		return -ENOMEM;
+	ctx->icp = icp;
+	file->private_data = ctx;
+	return 0;
+}
+
+static int isp_release(struct inode *inode, struct file *file)
+{
+	struct isp_ctx *ctx = file->private_data;
+	struct t545_icp *icp = ctx->icp;
+
+	mutex_lock(&icp->lock);
+	if (icp->pm_active)
+		mod_delayed_work(system_wq, &icp->idle_work, msecs_to_jiffies(ISP_IDLE_MS));
+	mutex_unlock(&icp->lock);
+	kfree(ctx);
+	return 0;
+}
+
+static long isp_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
+{
+	struct isp_ctx *ctx = file->private_data;
+	struct t545_icp *icp = ctx->icp;
 	struct t545_isp_frame f;
 	long ret;
 
@@ -1680,7 +1783,7 @@ static long isp_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 				ret = -EINVAL;
 		if (!ret) {
 			mutex_lock(&icp->lock);
-			icp->lsc = *l;
+			ctx->lsc = *l;
 			mutex_unlock(&icp->lock);
 		}
 		kfree(l);
@@ -1693,7 +1796,17 @@ static long isp_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 	f.fw_status = 0;
 	f.hw_us = 0;
 	f.caps = T545_ISP_CAP_GAMMA | T545_ISP_CAP_LSC;
+	cancel_delayed_work_sync(&icp->idle_work);
 	mutex_lock(&icp->lock);
+	if (!icp->pm_active) {
+		ret = pm_runtime_resume_and_get(icp->dev);
+		if (ret) {
+			mutex_unlock(&icp->lock);
+			return ret;
+		}
+		icp->pm_active = true;
+		icp->need_boot = true;
+	}
 	if (icp->need_boot) {
 		ktime_t t0 = ktime_get();
 
@@ -1704,7 +1817,8 @@ static long isp_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 	}
 	if (icp->bps_ok)
 		camnoc_qos_check(icp);
-	ret = icp->bps_ok ? isp_process(icp, &f) : -ENODEV;
+	ret = icp->bps_ok ? isp_process(icp, &f, &ctx->lsc) : -ENODEV;
+	mod_delayed_work(system_wq, &icp->idle_work, msecs_to_jiffies(ISP_IDLE_MS));
 	mutex_unlock(&icp->lock);
 	if (copy_to_user((void __user *)arg, &f, sizeof(f)) && !ret)
 		ret = -EFAULT;
@@ -1713,6 +1827,8 @@ static long isp_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 
 static const struct file_operations isp_fops = {
 	.owner = THIS_MODULE,
+	.open = isp_open,
+	.release = isp_release,
 	.unlocked_ioctl = isp_ioctl,
 	.compat_ioctl = compat_ptr_ioctl,
 	.llseek = noop_llseek,
@@ -1755,12 +1871,17 @@ static int icp_session(struct t545_icp *icp)
 		icp->bps = icp->msg[3];
 		icp->bps_ok = true;
 	}
-	if (n > 0 && exp)
+	if (n > 0 && exp) {
 		icp_experiments(icp, icp->msg[3]);
-	for (i = 0; i < 20; i++) {
-		msleep(10);
+		for (i = 0; i < 20; i++) {
+			msleep(10);
+			hfi_drain_debug(icp);
+		}
+	} else {
 		hfi_drain_debug(icp);
 	}
+	if (!icp->bps_ok)
+		return n < 0 ? n : -EIO;
 	return 0;
 }
 
@@ -1782,12 +1903,29 @@ static void icp_shutdown(struct t545_icp *icp, bool pc_prep)
  * ioctl after a system suspend (the camera power domains go down with the system, the A5 loses its state) or after the
  * firmware stopped answering.
  */
+static void icp_set_clk_rates(struct t545_icp *icp)
+{
+	int i, ret;
+
+	for (i = 0; i < icp->nclks; i++) {
+		/* stock "svs" levels: ICP 400 MHz, BPS 404 MHz (left alone the BPS runs from the 19.2 MHz XO) */
+		long rate = !strcmp(icp->clks[i].id, "icp_src") ? 400000000 : !strcmp(icp->clks[i].id, "bps") ? bps_rate : 0;
+
+		if (rate) {
+			ret = clk_set_rate(icp->clks[i].clk, rate);
+			if (ret)
+				dev_warn(icp->dev, "%s rate: %d\n", icp->clks[i].id, ret);
+		}
+	}
+}
+
 static int icp_boot(struct t545_icp *icp)
 {
 	int ret;
 
 	if (icp->cpu_on)
 		icp_shutdown(icp, false);
+	icp_set_clk_rates(icp);
 	icp_clks_on(icp);
 	ret = icp_load_fw(icp);
 	if (ret) {
@@ -1824,8 +1962,10 @@ static int t545_icp_probe(struct platform_device *pdev)
 	if (!icp)
 		return -ENOMEM;
 	icp->dev = dev;
+	icp->irq = -1;
 	init_waitqueue_head(&icp->wq);
 	mutex_init(&icp->lock);
+	INIT_DELAYED_WORK(&icp->idle_work, icp_idle_work);
 	platform_set_drvdata(pdev, icp);
 	icp->sierra = devm_platform_ioremap_resource_byname(pdev, "sierra");
 	if (IS_ERR(icp->sierra))
@@ -1869,7 +2009,8 @@ static int t545_icp_probe(struct platform_device *pdev)
 	icp->work = dmam_alloc_coherent(dev, WORK_SIZE, &icp->work_iova, GFP_KERNEL);
 	if (!icp->work)
 		return -ENOMEM;
-	if (icp->shmem_iova < SHM_WIN_BASE || icp->work_iova < SHM_WIN_BASE)
+	if (icp->shmem_iova < SHM_WIN_BASE || icp->work_iova < SHM_WIN_BASE ||
+	    icp->heap_iova < SHM_WIN_BASE || icp->qdss_iova < SHM_WIN_BASE)
 		return dev_err_probe(dev, -ERANGE, "buffers below the FW shared window\n");
 
 	ret = devm_pm_domain_attach_list(dev, &(struct dev_pm_domain_attach_data){ .pd_flags = PD_FLAG_DEV_LINK_ON },
@@ -1882,6 +2023,7 @@ static int t545_icp_probe(struct platform_device *pdev)
 	ret = pm_runtime_resume_and_get(dev);
 	if (ret)
 		return ret;
+	icp->pm_active = true;
 
 	icp->nclks = devm_clk_bulk_get_all(dev, &icp->clks);
 	if (icp->nclks < 0) {
@@ -1893,16 +2035,7 @@ static int t545_icp_probe(struct platform_device *pdev)
 		ret = -ENOMEM;
 		goto err_pm;
 	}
-	for (i = 0; i < icp->nclks; i++) {
-		/* stock "svs" levels: ICP 400 MHz, BPS 404 MHz (left alone the BPS runs from the 19.2 MHz XO) */
-		long rate = !strcmp(icp->clks[i].id, "icp_src") ? 400000000 : !strcmp(icp->clks[i].id, "bps") ? bps_rate : 0;
-
-		if (rate) {
-			ret = clk_set_rate(icp->clks[i].clk, rate);
-			if (ret)
-				dev_warn(dev, "%s rate: %d\n", icp->clks[i].id, ret);
-		}
-	}
+	icp_set_clk_rates(icp);
 	icp_clks_on(icp);
 	for (i = 0; i < icp->nclks; i++)
 		if (!strcmp(icp->clks[i].id, "icp") || !strcmp(icp->clks[i].id, "bps"))
@@ -1914,34 +2047,46 @@ static int t545_icp_probe(struct platform_device *pdev)
 
 	irq = platform_get_irq(pdev, 0);
 	if (irq > 0) {
-		ret = devm_request_irq(dev, irq, icp_isr, 0, "t545-icp", icp);
+		ret = request_irq(irq, icp_isr, 0, "t545-icp", icp);
 		if (ret)
 			dev_warn(dev, "irq %d: %d (polling only)\n", irq, ret);
+		else
+			icp->irq = irq;
 	}
 
 	ret = icp_boot(icp);
 	if (ret)
-		goto err_pm;
-	if (icp->bps_ok) {
-		icp->misc.minor = MISC_DYNAMIC_MINOR;
-		/* Android's ueventd ignores .mode and names the node after the device: "cvp*" matches the stock vendor rule
-		 * "/dev/cvp* 0660 system camera" (Qualcomm CVP, absent on mainline), which lets cameraserver in */
-		icp->misc.name = "cvp-t545-isp";
-		icp->misc.fops = &isp_fops;
-		icp->misc.mode = 0666;
-		icp->misc.parent = dev;
-		ret = misc_register(&icp->misc);
-		if (ret)
-			dev_warn(dev, "misc device: %d\n", ret);
-		else
-			icp->misc_on = true;
-		dev_info(dev, "ISP ready: /dev/cvp-t545-isp, BPS handle %#x\n", icp->bps);
+		goto err_irq;
+	icp->misc.minor = MISC_DYNAMIC_MINOR;
+	/* Android's ueventd ignores .mode and names the node after the device: "cvp*" matches the stock vendor rule
+	 * "/dev/cvp* 0660 system camera" (Qualcomm CVP, absent on mainline), which lets cameraserver in */
+	icp->misc.name = "cvp-t545-isp";
+	icp->misc.fops = &isp_fops;
+	icp->misc.mode = 0666;
+	icp->misc.parent = dev;
+	ret = misc_register(&icp->misc);
+	if (ret) {
+		dev_err(dev, "misc device: %d\n", ret);
+		goto err_irq;
 	}
+	icp->misc_on = true;
+	dev_info(dev, "ISP ready: /dev/cvp-t545-isp, BPS handle %#x\n", icp->bps);
+	/* power down A5, clocks, and camera GDSCs once idle after boot */
+	schedule_delayed_work(&icp->idle_work, msecs_to_jiffies(ISP_IDLE_MS));
 	return 0;
 
+err_irq:
+	icp_shutdown(icp, false);
+	if (icp->irq > 0) {
+		free_irq(icp->irq, icp);
+		icp->irq = -1;
+	}
 err_pm:
 	icp_clks_off(icp);
-	pm_runtime_put_sync(dev);
+	if (icp->pm_active) {
+		pm_runtime_put_sync(dev);
+		icp->pm_active = false;
+	}
 	return ret;
 }
 
@@ -1951,26 +2096,38 @@ static void t545_icp_remove(struct platform_device *pdev)
 
 	if (icp->misc_on)
 		misc_deregister(&icp->misc);
+	cancel_delayed_work_sync(&icp->idle_work);
 	mutex_lock(&icp->lock);
 	icp->need_boot = false;
-	icp_shutdown(icp, true);
+	if (icp->cpu_on)
+		icp_shutdown(icp, true);
+	if (icp->irq > 0) {
+		free_irq(icp->irq, icp);
+		icp->irq = -1;
+	}
+	if (icp->pm_active) {
+		pm_runtime_put_sync(&pdev->dev);
+		icp->pm_active = false;
+	}
 	mutex_unlock(&icp->lock);
-	pm_runtime_put_sync(&pdev->dev);
 }
 
 /*
- * System suspend: genpd powers the camera domains off once every device in them is suspended, whatever the runtime PM
- * state, so the A5 would wake up without firmware state. Stop it cleanly here; resume does nothing (it runs on every
- * wakeup, mostly with the camera unused) and the next frame boots the A5 again.
+ * System suspend: stop the A5, drop clocks and runtime PM so camera GDSCs power off cleanly.
+ * Resume does nothing; the next ioctl re-acquires runtime PM and boots the A5 from the RAM-cached ELF.
  */
 static int t545_icp_suspend(struct device *dev)
 {
 	struct t545_icp *icp = dev_get_drvdata(dev);
 
+	cancel_delayed_work_sync(&icp->idle_work);
 	mutex_lock(&icp->lock);
-	if (icp->cpu_on) {
-		icp_shutdown(icp, true);
+	if (icp->pm_active) {
+		if (icp->cpu_on)
+			icp_shutdown(icp, true);
 		icp->need_boot = true;
+		pm_runtime_put_sync(dev);
+		icp->pm_active = false;
 	}
 	mutex_unlock(&icp->lock);
 	return 0;

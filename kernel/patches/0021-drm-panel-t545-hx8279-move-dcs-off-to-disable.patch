@@ -1,0 +1,45 @@
+From: klarnet2009 <185848556+klarnet2009@users.noreply.github.com>
+Date: Thu, 3 Dec 2026 13:35:00 +0200
+Subject: [PATCH 21/25] drm/panel: t545-hx8279: move DCS display-off/sleep-in to disable()
+
+Send MIPI DCS display-off and enter-sleep commands in .disable() while the DSI link is still active.
+---
+--- a/drivers/gpu/drm/panel/panel-t545-hx8279.c
++++ b/drivers/gpu/drm/panel/panel-t545-hx8279.c
+@@ -411,6 +411,18 @@
+ 	return ret;
+ }
+ 
++static int t545_disable(struct drm_panel *panel)
++{
++	struct t545_panel *p = to_t545(panel);
++
++	p->dsi->mode_flags &= ~MIPI_DSI_MODE_LPM;
++	mipi_dsi_dcs_set_display_off(p->dsi);
++	mipi_dsi_dcs_enter_sleep_mode(p->dsi);
++	p->dsi->mode_flags |= MIPI_DSI_MODE_LPM;
++	msleep(120);
++	return 0;
++}
++
+ static int t545_unprepare(struct drm_panel *panel)
+ {
+ 	struct t545_panel *p = to_t545(panel);
+@@ -418,9 +430,6 @@
+ 	if (!p->prepared)
+ 		return 0;
+ 
+-	mipi_dsi_dcs_set_display_off(p->dsi);
+-	mipi_dsi_dcs_enter_sleep_mode(p->dsi);
+-	msleep(120);
+ 	gpiod_set_value_cansleep(p->reset, 1);
+ 	gpiod_set_value_cansleep(p->isl_en, 0);
+ 	msleep(2);
+@@ -436,6 +445,7 @@
+ 
+ static const struct drm_panel_funcs t545_funcs = {
+ 	.prepare = t545_prepare,
++	.disable = t545_disable,
+ 	.unprepare = t545_unprepare,
+ 	.get_modes = t545_get_modes,
+ };

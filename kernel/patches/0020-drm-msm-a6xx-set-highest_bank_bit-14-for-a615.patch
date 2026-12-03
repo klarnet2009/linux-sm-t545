@@ -1,0 +1,31 @@
+From: klarnet2009 <185848556+klarnet2009@users.noreply.github.com>
+Date: Thu, 3 Dec 2026 13:35:00 +0200
+Subject: [PATCH 20/25] drm/msm/a6xx: set highest_bank_bit=14 for Adreno 615 (SDM670)
+
+Set Adreno 615 highest_bank_bit=14 matching SDM670 memory controller geometry so RGB UBWC tiling renders cleanly.
+---
+--- a/drivers/gpu/drm/msm/adreno/adreno_gpu.h
++++ b/drivers/gpu/drm/msm/adreno/adreno_gpu.h
+@@ -432,6 +432,11 @@
+ 	return adreno_is_a612(gpu);
+ }
+ 
++static inline int adreno_is_a615(const struct adreno_gpu *gpu)
++{
++	return adreno_is_revn(gpu, 615);
++}
++
+ static inline int adreno_is_a618(const struct adreno_gpu *gpu)
+ {
+ 	return adreno_is_revn(gpu, 618);
+--- a/drivers/gpu/drm/msm/adreno/a6xx_gpu.c
++++ b/drivers/gpu/drm/msm/adreno/a6xx_gpu.c
+@@ -753,7 +753,7 @@
+ 		cfg->ubwc_swizzle = 0x7;
+ 	}
+ 
+-	if (adreno_is_a612(gpu))
++	if (adreno_is_a612(gpu) || adreno_is_a615(gpu))
+ 		cfg->highest_bank_bit = 14;
+ 
+ 	if (adreno_is_a618(gpu))

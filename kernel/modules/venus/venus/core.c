@@ -899,10 +899,19 @@ static const struct venus_resources sdm845_res_v2 = {
 	.enc_nodename = "video-core1",
 };
 
+static const struct freq_tbl sdm670_freq_table[] = {
+	{ 3110400, 533000000 },	/* 4096x2160@90 */
+	{ 2073600, 444000000 },	/* 4096x2160@60 */
+	{ 1944000, 380000000 },	/* 3840x2160@60 */
+	{  972000, 320000000 },	/* 3840x2160@30 */
+	{  489600, 200000000 },	/* 1920x1080@60 */
+	{  244800, 100000000 },	/* 1920x1080@30 */
+};
+
 /* SDM670 stock vidc DT: venus_ns pool starts at 0x79000000, venus_sec_non_pixel = <0x1000000 0x28000000> */
 static const struct venus_resources sdm670_res_v2 = {
-	.freq_tbl = sdm845_freq_table,
-	.freq_tbl_size = ARRAY_SIZE(sdm845_freq_table),
+	.freq_tbl = sdm670_freq_table,
+	.freq_tbl_size = ARRAY_SIZE(sdm670_freq_table),
 	.bw_tbl_enc = sdm845_bw_table_enc,
 	.bw_tbl_enc_size = ARRAY_SIZE(sdm845_bw_table_enc),
 	.bw_tbl_dec = sdm845_bw_table_dec,
