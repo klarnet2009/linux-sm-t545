@@ -1,0 +1,21 @@
+# SPDX-License-Identifier: Apache-2.0
+[binaries]
+ar = '/build2/mesa/android-ndk-r27c/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-ar'
+c = ['/build2/mesa/android-ndk-r27c/toolchains/llvm/prebuilt/linux-x86_64/bin/armv7a-linux-androideabi34-clang']
+cpp = ['/build2/mesa/android-ndk-r27c/toolchains/llvm/prebuilt/linux-x86_64/bin/armv7a-linux-androideabi34-clang++', '-fno-exceptions', '-fno-unwind-tables', '-fno-asynchronous-unwind-tables', '--start-no-unused-arguments', '-static-libstdc++', '--end-no-unused-arguments']
+c_ld = 'lld'
+cpp_ld = 'lld'
+strip = '/build2/mesa/android-ndk-r27c/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip'
+pkg-config = ['env', 'PKG_CONFIG_LIBDIR=/build2/mesa/deps/armv7/lib/pkgconfig', 'pkgconf']
+
+[built-in options]
+c_args = ['-march=armv8-a', '-mfpu=neon-fp-armv8', '-mtune=cortex-a75']
+cpp_args = ['-march=armv8-a', '-mfpu=neon-fp-armv8', '-mtune=cortex-a75']
+c_link_args = ['-Wl,--gc-sections']
+cpp_link_args = ['-Wl,--gc-sections']
+
+[host_machine]
+system = 'android'
+cpu_family = 'arm'
+cpu = 'armv7'
+endian = 'little'
