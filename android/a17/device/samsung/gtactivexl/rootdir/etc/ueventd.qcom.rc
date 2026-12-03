@@ -9,3 +9,6 @@ firmware_directories /vendor/firmware/ /dev/t545fw/
 /dev/hw_random            0400   prng_seeder prng_seeder
 /dev/fastrpc-*            0664   system      system
 /dev/pn547                0660   nfc         nfc
+/dev/qseecom              0660   system      system
+/dev/qio                  0660   system      system
+/dev/goodix_fp            0660   system      system

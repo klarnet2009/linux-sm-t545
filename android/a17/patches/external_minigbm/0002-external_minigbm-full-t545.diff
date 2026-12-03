@@ -1,0 +1,49 @@
+diff --git a/msm.c b/msm.c
+index 90a602c..45cac8e 100644
+--- a/msm.c
++++ b/msm.c
+@@ -72,9 +72,8 @@ static unsigned get_pitch_alignment(struct bo *bo)
+ {
+ 	switch (bo->meta.format) {
+ 	case DRM_FORMAT_NV12:
+-		return VENUS_STRIDE_ALIGN;
+ 	case DRM_FORMAT_P010:
+-		return VENUS_STRIDE_ALIGN * 2;
++		return VENUS_STRIDE_ALIGN;
+ 	case DRM_FORMAT_YVU420:
+ 	case DRM_FORMAT_YVU420_ANDROID:
+ 		/* TODO other YUV formats? */
+@@ -269,9 +268,11 @@ static int msm_init(struct driver *drv)
+ 	/* Android CTS tests require this. */
+ 	drv_add_combination(drv, DRM_FORMAT_BGR888, &LINEAR_METADATA, BO_USE_SW_MASK);
+ 
++	drv_modify_combination(drv, DRM_FORMAT_P010, &LINEAR_METADATA,
++			       BO_USE_SCANOUT | BO_USE_SW_READ_OFTEN | BO_USE_SW_READ_RARELY);
+ #ifdef SC_7280
+ 	drv_modify_combination(drv, DRM_FORMAT_P010, &LINEAR_METADATA,
+-			       BO_USE_SCANOUT | BO_USE_HW_VIDEO_ENCODER);
++			       BO_USE_HW_VIDEO_ENCODER);
+ #endif
+ 
+ 	drv_modify_linear_combinations(drv);
+@@ -292,8 +293,10 @@ static int msm_init(struct driver *drv)
+ 	msm_add_ubwc_combinations(drv, texture_source_formats, ARRAY_SIZE(texture_source_formats),
+ 				  &metadata, texture_use_flags);
+ 
++#ifndef QCOM_DISABLE_COMPRESSED_NV12
+ 	drv_modify_combination(drv, DRM_FORMAT_NV12, &metadata,
+ 			       BO_USE_SCANOUT | BO_USE_HW_VIDEO_ENCODER);
++#endif
+ 
+ 	return 0;
+ }
+@@ -333,7 +336,8 @@ static int msm_bo_create_with_modifiers(struct bo *bo, uint32_t width, uint32_t
+ 	uint64_t modifier =
+ 	    drv_pick_modifier(modifiers, count, modifier_order, ARRAY_SIZE(modifier_order));
+ 
+-	if (!bo->drv->compression && modifier == DRM_FORMAT_MOD_QCOM_COMPRESSED)
++	if ((!bo->drv->compression || !is_ubwc_fmt(format)) &&
++	    modifier == DRM_FORMAT_MOD_QCOM_COMPRESSED)
+ 		modifier = DRM_FORMAT_MOD_LINEAR;
+ 
+ 	return msm_bo_create_for_modifier(bo, width, height, format, modifier);

@@ -1,0 +1,12 @@
+// SPDX-License-Identifier: Apache-2.0
+cc_binary {
+    name: "t545-usb-recover",
+    vendor: true,
+    srcs: ["t545-usb-recover.c"],
+    shared_libs: ["liblog"],
+    cflags: [
+        "-Wall",
+        "-Wextra",
+        "-Werror",
+    ],
+}

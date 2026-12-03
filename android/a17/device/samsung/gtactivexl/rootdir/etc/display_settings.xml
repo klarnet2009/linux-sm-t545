@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8" standalone="yes" ?>
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<display-settings>
+    <config identifier="0" />
+    <!-- Respect app-requested orientation (games, fullscreen video) instead of letterboxing on sw800dp. -->
+    <display
+        name="local:0"
+        ignoreOrientationRequest="false" />
+</display-settings>

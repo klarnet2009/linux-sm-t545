@@ -1,0 +1,10 @@
+diff --git a/hwc3/hwc3-drm.rc b/hwc3/hwc3-drm.rc
+index 425dd24..5243340 100644
+--- a/hwc3/hwc3-drm.rc
++++ b/hwc3/hwc3-drm.rc
+@@ -5,4 +5,4 @@ service vendor.hwcomposer-3 /vendor/bin/hw/android.hardware.composer.hwc3-servic
+     group graphics drmrpc
+     capabilities SYS_NICE
+     onrestart restart surfaceflinger
+-    task_profiles ServiceCapacityLow
++    task_profiles SFMainPolicy

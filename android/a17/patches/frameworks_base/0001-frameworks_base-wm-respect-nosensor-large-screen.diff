@@ -1,0 +1,15 @@
+diff --git a/services/core/java/com/android/server/wm/ActivityRecord.java b/services/core/java/com/android/server/wm/ActivityRecord.java
+index 85e6a3573..07f2cbab6 100644
+--- a/services/core/java/com/android/server/wm/ActivityRecord.java
++++ b/services/core/java/com/android/server/wm/ActivityRecord.java
+@@ -3157,8 +3157,9 @@ final class ActivityRecord extends WindowToken {
+      */
+     private boolean isRestrictedFixedOrientation(
+             @ActivityInfo.ScreenOrientation int orientation) {
+-        // Exclude "locked" because it is not explicit portrait or landscape.
++        // Exclude "locked" and "nosensor" (matches DisplayArea.shouldIgnoreOrientationRequest).
+         return orientation != ActivityInfo.SCREEN_ORIENTATION_LOCKED
++                && orientation != ActivityInfo.SCREEN_ORIENTATION_NOSENSOR
+                 && ActivityInfo.isFixedOrientation(orientation)
+                 && isUniversalResizeable();
+     }

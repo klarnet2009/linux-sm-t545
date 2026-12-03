@@ -73,3 +73,7 @@ allow t545_setup t545_rmtfs_device:chr_file rw_file_perms;
 allow t545_setup sysfs_batteryinfo:dir search;
 # t545-rmtfs: carveout attributes
 r_dir_file(t545_setup, sysfs_t545_rmtfs)
+#### fp: t545-qseecom.ko + t545-goodix-fp.ko device wait + sysfs chown (A17N42)
+allow t545_setup { tee_device ion_device goodix_fp_device }:chr_file getattr;
+allow t545_setup sysfs_fingerprint:dir r_dir_perms;
+allow t545_setup sysfs_fingerprint:file { r_file_perms setattr };

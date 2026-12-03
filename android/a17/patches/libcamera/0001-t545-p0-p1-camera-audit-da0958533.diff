@@ -1,0 +1,909 @@
+commit da095853343c920bb778b792032f76b1e4cb0f0f
+Author: klarnet2009 <185848556+klarnet2009@users.noreply.github.com>
+Date:   Wed Dec 2 00:46:55 2026 +0200
+
+    t545: fix P0/P1 camera HAL, JPEG stride, s5k4ha/s5k3l6 IPA & pipeline issues
+    
+    - android: preserve first-request lastSettings_ (clear in stop()) and run
+      processFlash() only after Flushing/start() checks so flash state never leaks
+    - android/jpeg: honor configured plane stride in EncoderLibJpeg and Thumbnailer
+      (fixes heap over-read on thumbnails/scaled JPEGs and stride mismatch in
+      Thumbnailer on Venus 128B-aligned NV12)
+    - ipa/simple & sensor: add CameraSensorHelperS5k4ha (black level 4096, Q5 gain)
+      and s5k4ha CameraSensorProperties; derive exposureMax up to 1/15 s from
+      vblankMax_ so front camera reaches full low-light exposure
+    - software_isp/t545: default LSC/HAL resolution paths to /vendor/etc/libcamera,
+      fix fd leak in T545Isp::create(), defer T545Isp allocation to start() and
+      release CMA dma-bufs + /dev/cvp-t545-isp fd in stop()
+    - camera_lens: cache V4L2 controls in init() and close subdev when idle;
+      open/close lens subdev on SimplePipelineHandler start()/stopDevice() so
+      dw9807 VCM runtime-suspends when camera is closed
+    - pipeline/simple: prefer 10-bit CSI2P over 8-bit on s5k3l6, enable zero-switch
+      same-mode 8 MP stills on s5k4ha, defer resumeStreaming() until
+      conversionInputDone() finishes reading still raw dma-buf, save exposure in
+      captureStalled(), guard resumeStreaming() on switchMode() error, and
+      deduplicate/dirty-track per-frame V4L2 sensor control writes
+
+diff --git a/include/libcamera/internal/camera_lens.h b/include/libcamera/internal/camera_lens.h
+index f347c5e0a..015e22614 100644
+--- a/include/libcamera/internal/camera_lens.h
++++ b/include/libcamera/internal/camera_lens.h
+@@ -27,6 +27,8 @@ public:
+ 	~CameraLens();
+ 
+ 	int init();
++	int open();
++	void close();
+ 	int setFocusPosition(int32_t position);
+ 
+ 	const std::string &model() const { return model_; }
+@@ -45,6 +47,7 @@ private:
+ 	std::unique_ptr<V4L2Subdevice> subdev_;
+ 
+ 	std::string model_;
++	ControlInfoMap controls_;
+ };
+ 
+ } /* namespace libcamera */
+diff --git a/src/android/camera_capabilities.cpp b/src/android/camera_capabilities.cpp
+index f250a1ea4..70e0f55c9 100644
+--- a/src/android/camera_capabilities.cpp
++++ b/src/android/camera_capabilities.cpp
+@@ -234,7 +234,7 @@ std::vector<U> setMetadata(CameraMetadata *metadata, uint32_t tag,
+  * none); the lines "max=WxH" and "still=WxH" of kHalResolutionFile win over
+  * both (changeable without a new boot image).
+  */
+-const char *const kHalResolutionFile = "/cache/t545/etc/libcamera/hal_resolution.txt";
++const char *const kHalResolutionFile = "/vendor/etc/libcamera/hal_resolution.txt";
+ 
+ std::optional<Size> resolutionCap(const char *env, const std::string &key)
+ {
+diff --git a/src/android/camera_device.cpp b/src/android/camera_device.cpp
+index fb6b9e235..28779fdee 100644
+--- a/src/android/camera_device.cpp
++++ b/src/android/camera_device.cpp
+@@ -555,6 +555,7 @@ void CameraDevice::stop()
+ 	}
+ 
+ 	streams_.clear();
++	lastSettings_ = {};
+ 
+ 	state_ = State::Stopped;
+ }
+@@ -1410,8 +1411,6 @@ int CameraDevice::processCaptureRequest(camera3_capture_request_t *camera3Reques
+ 	if (ret)
+ 		return ret;
+ 
+-	processFlash(descriptor.get(), camera3Request->settings != nullptr);
+-
+ 	/*
+ 	 * If flush is in progress set the request status to error and place it
+ 	 * on the queue to be later completed. If the camera has been stopped we
+@@ -1432,8 +1431,6 @@ int CameraDevice::processCaptureRequest(camera3_capture_request_t *camera3Reques
+ 	}
+ 
+ 	if (state_ == State::Stopped) {
+-		lastSettings_ = {};
+-
+ 		ret = camera_->start();
+ 		if (ret) {
+ 			LOG(HAL, Error) << "Failed to start camera";
+@@ -1443,6 +1440,8 @@ int CameraDevice::processCaptureRequest(camera3_capture_request_t *camera3Reques
+ 		state_ = State::Running;
+ 	}
+ 
++	processFlash(descriptor.get(), camera3Request->settings != nullptr);
++
+ 	Request *request = descriptor->request_.get();
+ 
+ 	{
+diff --git a/src/android/jpeg/encoder_libjpeg.cpp b/src/android/jpeg/encoder_libjpeg.cpp
+index d8ccff76b..2c5e856d4 100644
+--- a/src/android/jpeg/encoder_libjpeg.cpp
++++ b/src/android/jpeg/encoder_libjpeg.cpp
+@@ -101,6 +101,7 @@ int EncoderLibJpeg::configure(const StreamConfiguration &cfg)
+ 
+ 	nv_ = pixelFormatInfo_->numPlanes() == 2;
+ 	nvSwap_ = info.nvSwap;
++	stride_ = cfg.stride;
+ 
+ 	return 0;
+ }
+@@ -140,11 +141,21 @@ void EncoderLibJpeg::compressNV(const std::vector<Span<uint8_t>> &planes)
+ 
+ 	unsigned int horzSubSample = 2 * compress_.image_width / c_stride;
+ 
+-	/* t545: the NV12 sources (soft ISP output, HAL internal buffers) use the 128-byte aligned Venus stride */
+-	y_stride = (y_stride + 127) & ~127u;
+-	c_stride = (c_stride + 127) & ~127u;
+ 	unsigned int vertSubSample = pixelFormatInfo_->planes[1].verticalSubSampling;
+ 
++	/*
++	 * Use the configured buffer stride (e.g. 128-byte aligned Venus NV12
++	 * stride for direct/internal frames) when the input planes actually
++	 * hold it, while keeping tightly-packed strides for thumbnails and
++	 * scaled intermediate buffers.
++	 */
++	if (stride_ > y_stride &&
++	    planes[0].size() >= static_cast<size_t>(stride_) * compress_.image_height &&
++	    planes[1].size() >= static_cast<size_t>(stride_) * (compress_.image_height / vertSubSample)) {
++		y_stride = stride_;
++		c_stride = stride_;
++	}
++
+ 	unsigned int c_inc = horzSubSample == 1 ? 2 : 0;
+ 	unsigned int cb_pos = nvSwap_ ? 1 : 0;
+ 	unsigned int cr_pos = nvSwap_ ? 0 : 1;
+diff --git a/src/android/jpeg/encoder_libjpeg.h b/src/android/jpeg/encoder_libjpeg.h
+index 4ac85c22e..a06479b50 100644
+--- a/src/android/jpeg/encoder_libjpeg.h
++++ b/src/android/jpeg/encoder_libjpeg.h
+@@ -41,4 +41,5 @@ private:
+ 
+ 	bool nv_;
+ 	bool nvSwap_;
++	unsigned int stride_ = 0;
+ };
+diff --git a/src/android/jpeg/post_processor_jpeg.cpp b/src/android/jpeg/post_processor_jpeg.cpp
+index d997ddac9..62d7f3a43 100644
+--- a/src/android/jpeg/post_processor_jpeg.cpp
++++ b/src/android/jpeg/post_processor_jpeg.cpp
+@@ -59,10 +59,12 @@ int PostProcessorJpeg::configure(const StreamConfiguration &inCfg,
+ 	sourceSize_ = inCfg.size;
+ 	sourceStride_ = inCfg.stride;
+ 
+-	thumbnailer_.configure(inCfg.size, inCfg.pixelFormat);
++	thumbnailer_.configure(inCfg.size, inCfg.pixelFormat, inCfg.stride);
+ 
+ 	StreamConfiguration encCfg = inCfg;
+ 	encCfg.size = outCfg.size;
++	if (inCfg.size != outCfg.size)
++		encCfg.stride = outCfg.size.width;
+ 
+ #if defined(OS_CHROMEOS)
+ 	encoder_ = std::make_unique<EncoderJea>();
+diff --git a/src/android/jpeg/thumbnailer.cpp b/src/android/jpeg/thumbnailer.cpp
+index adafc4688..f5235223e 100644
+--- a/src/android/jpeg/thumbnailer.cpp
++++ b/src/android/jpeg/thumbnailer.cpp
+@@ -22,10 +22,12 @@ Thumbnailer::Thumbnailer()
+ {
+ }
+ 
+-void Thumbnailer::configure(const Size &sourceSize, PixelFormat pixelFormat)
++void Thumbnailer::configure(const Size &sourceSize, PixelFormat pixelFormat,
++			    unsigned int sourceStride)
+ {
+ 	sourceSize_ = sourceSize;
+ 	pixelFormat_ = pixelFormat;
++	sourceStride_ = sourceStride;
+ 
+ 	if (pixelFormat_ != formats::NV12) {
+ 		LOG(Thumbnailer, Error)
+@@ -62,6 +64,12 @@ void Thumbnailer::createThumbnail(const FrameBuffer &source,
+ 	ASSERT(frame.planes().size() == 2);
+ 	ASSERT(tw % 2 == 0 && th % 2 == 0);
+ 
++	unsigned int srcStride = sw;
++	if (sourceStride_ > sw &&
++	    frame.planes()[0].size() >= static_cast<size_t>(sourceStride_) * sh &&
++	    frame.planes()[1].size() >= static_cast<size_t>(sourceStride_) * (sh / 2))
++		srcStride = sourceStride_;
++
+ 	/* Image scaling block implementing nearest-neighbour algorithm. */
+ 	unsigned char *src = frame.planes()[0].data();
+ 	unsigned char *srcC = frame.planes()[1].data();
+@@ -75,19 +83,23 @@ void Thumbnailer::createThumbnail(const FrameBuffer &source,
+ 
+ 	for (unsigned int y = 0; y < th; y += 2) {
+ 		unsigned int sourceY = (sh * y + th / 2) / th;
++		if (sourceY + 1 >= sh)
++			sourceY = sh - 2;
+ 
+ 		dstY = dst + y * tw;
+-		srcY = src + sw * sourceY;
+-		srcCb = srcC + (sourceY / 2) * sw + 0;
+-		srcCr = srcC + (sourceY / 2) * sw + 1;
++		srcY = src + srcStride * sourceY;
++		srcCb = srcC + (sourceY / 2) * srcStride + 0;
++		srcCr = srcC + (sourceY / 2) * srcStride + 1;
+ 
+ 		for (unsigned int x = 0; x < tw; x += 2) {
+ 			unsigned int sourceX = (sw * x + tw / 2) / tw;
++			if (sourceX + 1 >= sw)
++				sourceX = sw - 2;
+ 
+ 			dstY[x] = srcY[sourceX];
+-			dstY[tw + x] = srcY[sw + sourceX];
++			dstY[tw + x] = srcY[srcStride + sourceX];
+ 			dstY[x + 1] = srcY[sourceX + 1];
+-			dstY[tw + x + 1] = srcY[sw + sourceX + 1];
++			dstY[tw + x + 1] = srcY[srcStride + sourceX + 1];
+ 
+ 			dstC[(y / 2) * tw + x + 0] = srcCb[(sourceX / 2) * 2];
+ 			dstC[(y / 2) * tw + x + 1] = srcCr[(sourceX / 2) * 2];
+diff --git a/src/android/jpeg/thumbnailer.h b/src/android/jpeg/thumbnailer.h
+index 1b836e591..1a2f5de09 100644
+--- a/src/android/jpeg/thumbnailer.h
++++ b/src/android/jpeg/thumbnailer.h
+@@ -18,7 +18,8 @@ public:
+ 	Thumbnailer();
+ 
+ 	void configure(const libcamera::Size &sourceSize,
+-		       libcamera::PixelFormat pixelFormat);
++		       libcamera::PixelFormat pixelFormat,
++		       unsigned int sourceStride = 0);
+ 	void createThumbnail(const libcamera::FrameBuffer &source,
+ 			     const libcamera::Size &targetSize,
+ 			     std::vector<unsigned char> *dest);
+@@ -27,6 +28,7 @@ public:
+ private:
+ 	libcamera::PixelFormat pixelFormat_;
+ 	libcamera::Size sourceSize_;
++	unsigned int sourceStride_ = 0;
+ 
+ 	bool valid_;
+ };
+diff --git a/src/ipa/libipa/camera_sensor_helper.cpp b/src/ipa/libipa/camera_sensor_helper.cpp
+index 994e9ecdb..56d7a24a1 100644
+--- a/src/ipa/libipa/camera_sensor_helper.cpp
++++ b/src/ipa/libipa/camera_sensor_helper.cpp
+@@ -839,6 +839,18 @@ public:
+ };
+ REGISTER_CAMERA_SENSOR_HELPER("s5k3l6", CameraSensorHelperS5k3l6)
+ 
++class CameraSensorHelperS5k4ha : public CameraSensorHelper
++{
++public:
++	CameraSensorHelperS5k4ha()
++	{
++		/* Black level is 64 at 10 bits; analogue gain is Q5 (1x = 32, max 16x = 512). */
++		blackLevel_ = 4096;
++		gain_ = AnalogueGainLinear{ 1, 0, 0, 32 };
++	}
++};
++REGISTER_CAMERA_SENSOR_HELPER("s5k4ha", CameraSensorHelperS5k4ha)
++
+ class CameraSensorHelperVd55g1 : public CameraSensorHelper
+ {
+ public:
+diff --git a/src/ipa/simple/soft_simple.cpp b/src/ipa/simple/soft_simple.cpp
+index 32be1dff3..76f6c9602 100644
+--- a/src/ipa/simple/soft_simple.cpp
++++ b/src/ipa/simple/soft_simple.cpp
+@@ -240,6 +240,21 @@ int IPASoftSimple::configure(const IPAConfigInfo &configInfo)
+ 		vblankMin_ = vblankIt->second.min().get<int32_t>();
+ 		vblankMax_ = vblankIt->second.max().get<int32_t>();
+ 		frameHeight_ = 0xffff - vblankMax_;
++
++		/*
++		 * Allow AE exposure up to 1/15 s when VBLANK supports it (e.g.
++		 * s5k4ha whose driver defaults VBLANK to 30 fps); VBLANK is
++		 * expanded before writing EXPOSURE in setSensorControls().
++		 */
++		const double lineUs = context_.configuration.agc.lineDuration.get<std::micro>();
++		if (lineUs > 0 && frameHeight_ > 0) {
++			int32_t maxVtsExp = std::max(context_.configuration.agc.exposureMin,
++						     frameHeight_ + vblankMax_ - 8);
++			int32_t target15fpsExp = static_cast<int32_t>(std::lround(66666.0 / lineUs));
++			context_.configuration.agc.exposureMax =
++				std::max(context_.configuration.agc.exposureMax,
++					 std::min(maxVtsExp, target15fpsExp));
++		}
+ 	}
+ 	if (!context_.configuration.agc.exposureMin) {
+ 		LOG(IPASoft, Warning) << "Minimum exposure is zero, that can't be linear";
+diff --git a/src/libcamera/camera_lens.cpp b/src/libcamera/camera_lens.cpp
+index ccc2a6a65..b00fd0def 100644
+--- a/src/libcamera/camera_lens.cpp
++++ b/src/libcamera/camera_lens.cpp
+@@ -73,9 +73,27 @@ int CameraLens::init()
+ 		return ret;
+ 
+ 	model_ = subdev_->model();
++	controls_ = subdev_->controls();
++	/* Release the lens subdev when idle so VCM drivers can runtime-suspend. */
++	subdev_->close();
+ 	return 0;
+ }
+ 
++int CameraLens::open()
++{
++	if (!subdev_)
++		return -ENODEV;
++	if (subdev_->isOpen())
++		return 0;
++	return subdev_->open();
++}
++
++void CameraLens::close()
++{
++	if (subdev_ && subdev_->isOpen())
++		subdev_->close();
++}
++
+ /**
+  * \brief This function sets the focal point of the lens to a specific position.
+  * \param[in] position The focal point of the lens
+@@ -86,7 +104,10 @@ int CameraLens::init()
+  */
+ int CameraLens::setFocusPosition(int32_t position)
+ {
+-	ControlList lensCtrls(subdev_->controls());
++	if (!subdev_->isOpen() && open() < 0)
++		return -EINVAL;
++
++	ControlList lensCtrls(controls_);
+ 	lensCtrls.set(V4L2_CID_FOCUS_ABSOLUTE, static_cast<int32_t>(position));
+ 
+ 	if (subdev_->setControls(&lensCtrls))
+@@ -147,7 +168,7 @@ std::string CameraLens::logPrefix() const
+  */
+ const ControlInfoMap &CameraLens::controls() const
+ {
+-	return subdev_->controls();
++	return controls_;
+ }
+ 
+ } /* namespace libcamera */
+diff --git a/src/libcamera/pipeline/simple/simple.cpp b/src/libcamera/pipeline/simple/simple.cpp
+index 987df535b..e6d89e800 100644
+--- a/src/libcamera/pipeline/simple/simple.cpp
++++ b/src/libcamera/pipeline/simple/simple.cpp
+@@ -39,6 +39,7 @@
+ #include <libcamera/pixel_format.h>
+ #include <libcamera/stream.h>
+ 
++#include "libcamera/internal/bayer_format.h"
+ #include "libcamera/internal/camera.h"
+ #include "libcamera/internal/camera_lens.h"
+ #include "libcamera/internal/camera_manager.h"
+@@ -397,11 +398,16 @@ public:
+ 		bool active = false;
+ 		/* streamOff() of a mode switch: returned buffers are collected */
+ 		bool switching = false;
++		/* defer resumeStreaming() until processStill() finishes reading the raw buffer */
++		bool pendingResume = false;
++		/* still uses the same sensor mode as streaming (no streamOff/mode switch needed) */
++		bool sameMode = false;
+ 		unsigned int skip = 0;
+ 		std::chrono::steady_clock::time_point start;
+ 	};
+ 	Still still_;
+ 	ControlList lastMetadata_;
++	ControlList lastSensorCtrls_;
+ 
+ 	/*
+ 	 * t545: the CAMSS VFE 17x stops completing capture buffers now and then (all buffers queued, VFE interrupts
+@@ -968,11 +974,47 @@ void SimpleCameraData::imageBufferReady(FrameBuffer *buffer)
+ 	}
+ 
+ 	/*
+-	 * t545: the next request wants a still: this streaming frame is not
+-	 * used, the pipeline switches to the still mode.
++	 * t545: the next request wants a still. If the still uses the same
++	 * sensor mode (e.g. s5k4ha 8 MP), process this full-res frame directly
++	 * without stopping or switching modes; otherwise switch to the larger
++	 * still sensor mode.
+ 	 */
+ 	if (useConversion_ && frontIsStill() &&
+ 	    buffer->metadata().status != FrameMetadata::FrameCancelled) {
++		if (still_.sameMode) {
++			if (buffer->metadata().status != FrameMetadata::FrameSuccess) {
++				video_->queueBuffer(buffer);
++				return;
++			}
++			captureWatchdog_.start(kCaptureStallTimeout);
++
++			RequestOutputs outputs = std::move(conversionQueue_.front());
++			conversionQueue_.pop();
++
++			Request *request = outputs.request;
++			FrameBuffer *still = outputs.outputs.at(still_.stream);
++			FrameBuffer *preview = nullptr;
++			for (const auto &[stream, buf] : outputs.outputs) {
++				if (stream != still_.stream)
++					preview = buf;
++			}
++
++			request->_d()->metadata().merge(lastMetadata_);
++			request->_d()->metadata().set(controls::SensorTimestamp, buffer->metadata().timestamp);
++			SimpleFrameInfo *info = frameInfo_.find(request->sequence());
++			if (info)
++				info->metadataRequired = false;
++
++			if (swIsp_->queueStillBuffers(request->sequence(), buffer, still, preview) < 0) {
++				for (const auto &[stream, buf] : outputs.outputs) {
++					buf->_d()->metadata().status = FrameMetadata::FrameError;
++					pipe->completeBuffer(request, buf);
++				}
++				tryCompleteRequest(request);
++				video_->queueBuffer(buffer);
++			}
++			return;
++		}
+ 		still_.held.push_back(buffer);
+ 		startStill();
+ 		return;
+@@ -1119,7 +1161,15 @@ void SimpleCameraData::conversionInputDone(FrameBuffer *buffer)
+ 		if (pipe()->completeBuffer(request, buffer))
+ 			tryCompleteRequest(request);
+ 	} else if (isStillBuffer(buffer)) {
+-		/* t545: back to capture only while the still mode runs */
++		/* t545: resume streaming only after processStill() finishes with the raw dma-buf */
++		if (still_.pendingResume) {
++			still_.pendingResume = false;
++			if (still_.active && !still_.switching && !frontIsStill()) {
++				resumeStreaming();
++				return;
++			}
++		}
++		/* back to capture only while the still mode runs */
+ 		if (still_.active && !still_.switching)
+ 			video_->queueBuffer(buffer);
+ 	} else if (still_.active || still_.switching) {
+@@ -1182,14 +1232,33 @@ void SimpleCameraData::setSensorControls(const ControlList &sensorControls)
+ 	 * Both problems should be fixed.
+ 	 */
+ 	if (!frameStartEmitter_) {
+-		ControlList ctrls(sensorControls);
+-		/* t545: VBLANK first, the exposure range of the sensor depends on it */
+-		if (ctrls.contains(V4L2_CID_VBLANK)) {
++		/*
++		 * t545: only send controls whose value actually changed (avoids
++		 * redundant per-frame I2C traffic in steady scenes), and write
++		 * VBLANK once before EXPOSURE since the exposure range depends on it.
++		 */
++		ControlList changed(sensor_->controls());
++		for (const auto &[id, val] : sensorControls) {
++			if (!lastSensorCtrls_.contains(id) || lastSensorCtrls_.get(id) != val)
++				changed.set(id, val);
++		}
++		if (changed.empty())
++			return;
++
++		if (changed.contains(V4L2_CID_VBLANK)) {
+ 			ControlList vblank(sensor_->controls());
+-			vblank.set(V4L2_CID_VBLANK, ctrls.get(V4L2_CID_VBLANK));
++			vblank.set(V4L2_CID_VBLANK, changed.get(V4L2_CID_VBLANK));
+ 			sensor_->setControls(&vblank);
+ 		}
+-		sensor_->setControls(&ctrls);
++		ControlList rest(sensor_->controls());
++		for (const auto &[id, val] : changed) {
++			if (id != V4L2_CID_VBLANK)
++				rest.set(id, val);
++		}
++		if (!rest.empty())
++			sensor_->setControls(&rest);
++
++		lastSensorCtrls_.merge(changed, ControlList::MergePolicy::OverwriteExisting);
+ 	}
+ }
+ 
+@@ -1256,6 +1325,7 @@ int SimpleCameraData::switchMode(bool still)
+ 		return ret;
+ 	}
+ 
++	lastSensorCtrls_.clear();
+ 	still_.active = still;
+ 	return 0;
+ }
+@@ -1407,11 +1477,17 @@ void SimpleCameraData::stillBufferReady(FrameBuffer *buffer)
+ 		}
+ 		tryCompleteRequest(request);
+ 		video_->queueBuffer(buffer);
++		if (!frontIsStill())
++			resumeStreaming();
++		return;
+ 	}
+ 
+-	/* the next request a still too: stay */
++	/*
++	 * Defer resumeStreaming() until conversionInputDone() confirms
++	 * processStill() has finished reading the raw still buffer.
++	 */
+ 	if (!frontIsStill())
+-		resumeStreaming();
++		still_.pendingResume = true;
+ }
+ 
+ void SimpleCameraData::failStill()
+@@ -1440,8 +1516,12 @@ void SimpleCameraData::captureStalled()
+ 		return;
+ 	}
+ 
++	static const std::vector<uint32_t> exposureIds = {
++		V4L2_CID_EXPOSURE, V4L2_CID_ANALOGUE_GAIN, V4L2_CID_VBLANK,
++	};
+ 	LOG(SimplePipeline, Warning)
+ 		<< "No frame from the capture device for " << kCaptureStallTimeout.count() << " ms, restarting it";
++	still_.streamCtrls = sensor_->getControls(exposureIds);
+ 	still_.start = std::chrono::steady_clock::now();
+ 	resumeStreaming();
+ 	captureWatchdog_.start(kCaptureStallTimeout);
+@@ -1449,15 +1529,18 @@ void SimpleCameraData::captureStalled()
+ 
+ void SimpleCameraData::resumeStreaming()
+ {
++	still_.pendingResume = false;
+ 	int ret = switchMode(false);
+-	if (ret < 0)
++	if (ret < 0) {
+ 		LOG(SimplePipeline, Error) << "Back to the streaming mode: " << strerror(-ret);
+-	else
+-		LOG(SimplePipeline, Info)
+-			<< "Streaming mode again, "
+-			<< std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() -
+-										 still_.start).count()
+-			<< " ms after the still started";
++		return;
++	}
++
++	LOG(SimplePipeline, Info)
++		<< "Streaming mode again, "
++		<< std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() -
++							 still_.start).count()
++		<< " ms after the still started";
+ 
+ 	std::vector<FrameBuffer *> held = std::move(still_.held);
+ 	still_.held.clear();
+@@ -1645,6 +1728,10 @@ CameraConfiguration::Status SimpleCameraConfiguration::validate()
+ 	const SimpleCameraData::Configuration *maxPipeConfig = nullptr;
+ 	pipeConfig_ = nullptr;
+ 
++	auto bayerBits = [](const PixelFormat &fmt) {
++		return BayerFormat::fromPixelFormat(fmt).bitDepth;
++	};
++
+ 	for (const SimpleCameraData::Configuration *pipeConfig : *configs) {
+ 		const Size &captureSize = pipeConfig->captureSize;
+ 		const Size &maxOutputSize = pipeConfig->outputSizes.max;
+@@ -1653,11 +1740,15 @@ CameraConfiguration::Status SimpleCameraConfiguration::validate()
+ 		    maxOutputSize.height >= maxProcessedStreamSize.height &&
+ 		    captureSize.width >= maxRawStreamSize.width &&
+ 		    captureSize.height >= maxRawStreamSize.height) {
+-			if (!pipeConfig_ || captureSize < pipeConfig_->captureSize)
++			if (!pipeConfig_ || captureSize < pipeConfig_->captureSize ||
++			    (captureSize == pipeConfig_->captureSize && data_->swIsp_ &&
++			     bayerBits(pipeConfig->captureFormat) > bayerBits(pipeConfig_->captureFormat)))
+ 				pipeConfig_ = pipeConfig;
+ 		}
+ 
+-		if (!maxPipeConfig || maxPipeConfig->captureSize < captureSize)
++		if (!maxPipeConfig || maxPipeConfig->captureSize < captureSize ||
++		    (maxPipeConfig->captureSize == captureSize && data_->swIsp_ &&
++		     bayerBits(pipeConfig->captureFormat) > bayerBits(maxPipeConfig->captureFormat)))
+ 			maxPipeConfig = pipeConfig;
+ 	}
+ 
+@@ -1694,7 +1785,10 @@ CameraConfiguration::Status SimpleCameraConfiguration::validate()
+ 				stillPipeConfig_ = pipeConfig;
+ 		}
+ 
+-		if (!stillPipeConfig_ || area(stillPipeConfig_->captureSize) <= area(pipeConfig_->captureSize)) {
++		if (!stillPipeConfig_ ||
++		    area(stillPipeConfig_->captureSize) < area(pipeConfig_->captureSize) ||
++		    (area(stillPipeConfig_->captureSize) == area(pipeConfig_->captureSize) &&
++		     area(stillSize) <= area(maxProcessedStreamSize))) {
+ 			stillIndex_ = -1;
+ 			stillPipeConfig_ = nullptr;
+ 		} else {
+@@ -2066,7 +2160,13 @@ int SimplePipelineHandler::configure(Camera *camera, CameraConfiguration *c)
+ 	const SimpleCameraData::Configuration *stillConfig = config->stillPipeConfig();
+ 	data->still_ = {};
+ 	data->lastMetadata_.clear();
+-	if (stillConfig) {
++	data->lastSensorCtrls_.clear();
++	const SimpleCameraData::Configuration *pipeConfig = config->pipeConfig();
++	data->still_.sameMode =
++		stillConfig &&
++		stillConfig->captureSize == pipeConfig->captureSize &&
++		stillConfig->captureFormat == pipeConfig->captureFormat;
++	if (stillConfig && !data->still_.sameMode) {
+ 		ret = setupMode(stillConfig, &data->still_.sensorFormat, &data->still_.captureFormat);
+ 		if (ret < 0)
+ 			return ret;
+@@ -2075,13 +2175,17 @@ int SimplePipelineHandler::configure(Camera *camera, CameraConfiguration *c)
+ 		data->still_.sensorFormat.size = stillConfig->sensorSize;
+ 	}
+ 
+-	const SimpleCameraData::Configuration *pipeConfig = config->pipeConfig();
+ 	V4L2SubdeviceFormat format{};
+ 	V4L2DeviceFormat captureFormat;
+ 
+ 	ret = setupMode(pipeConfig, &format, &captureFormat);
+ 	if (ret < 0)
+ 		return ret;
++	if (stillConfig && data->still_.sameMode) {
++		data->still_.sensorFormat.code = stillConfig->code;
++		data->still_.sensorFormat.size = stillConfig->sensorSize;
++		data->still_.captureFormat = captureFormat;
++	}
+ 
+ 	V4L2PixelFormat videoFormat = captureFormat.fourcc;
+ 
+@@ -2180,7 +2284,7 @@ int SimplePipelineHandler::start(Camera *camera, [[maybe_unused]] const ControlL
+ 		return -EBUSY;
+ 	}
+ 
+-	if (data->useConversion_ && !data->rawStream_ && data->still_.stream) {
++	if (data->useConversion_ && !data->rawStream_ && data->still_.stream && !data->still_.sameMode) {
+ 		/*
+ 		 * t545: dma-buf import in both sensor modes, so that the raw
+ 		 * buffers of each outlive the mode switches: the still mode's
+@@ -2221,6 +2325,11 @@ int SimplePipelineHandler::start(Camera *camera, [[maybe_unused]] const ControlL
+ 
+ 	video->bufferReady.connect(data, &SimpleCameraData::imageBufferReady);
+ 
++	data->lastSensorCtrls_.clear();
++	data->still_.pendingResume = false;
++	if (CameraLens *lens = data->sensor_->focusLens())
++		lens->open();
++
+ 	data->delayedCtrls_->reset();
+ 	if (frameStartEmitter) {
+ 		ret = frameStartEmitter->setFrameStartEnabled(true);
+@@ -2284,6 +2393,12 @@ void SimplePipelineHandler::stopDevice(Camera *camera)
+ 			data->swIsp_->stop();
+ 	}
+ 
++	if (CameraLens *lens = data->sensor_->focusLens())
++		lens->close();
++
++	data->still_.pendingResume = false;
++	data->lastSensorCtrls_.clear();
++
+ 	video->streamOff();
+ 	video->releaseBuffers();
+ 
+diff --git a/src/libcamera/sensor/camera_sensor_properties.cpp b/src/libcamera/sensor/camera_sensor_properties.cpp
+index 1fedfaa85..ceced3384 100644
+--- a/src/libcamera/sensor/camera_sensor_properties.cpp
++++ b/src/libcamera/sensor/camera_sensor_properties.cpp
+@@ -207,6 +207,19 @@ const CameraSensorProperties *CameraSensorProperties::get(const std::string &sen
+ 				.vblankDelay = 2,
+ 			},
+ 		} },
++		{ "s5k4ha", {
++			.unitCellSize = { 1120, 1120 },
++			.testPatternModes = {
++				{ controls::draft::TestPatternModeOff, 0 },
++				{ controls::draft::TestPatternModeSolidColor, 1 },
++				{ controls::draft::TestPatternModeColorBars, 2 },
++			},
++			.sensorDelays = {
++				.exposureDelay = 2,
++				.gainDelay = 1,
++				.vblankDelay = 2,
++			},
++		} },
+ 		{ "imx219", {
+ 			.unitCellSize = { 1120, 1120 },
+ 			.testPatternModes = {
+diff --git a/src/libcamera/software_isp/debayer_cpu.cpp b/src/libcamera/software_isp/debayer_cpu.cpp
+index 0050ef351..7159cb795 100644
+--- a/src/libcamera/software_isp/debayer_cpu.cpp
++++ b/src/libcamera/software_isp/debayer_cpu.cpp
+@@ -744,17 +744,23 @@ int DebayerCpu::configure(const StreamConfiguration &inputCfg,
+ 	 */
+ 	hwIsp_.reset();
+ 	stillIsp_.reset();
++	hwConfigured_ = false;
++	stillConfigured_ = false;
+ 	stillPreviewOut_ = -1;
+ 	outSize_ = outputCfg.size;
+ 	if (nv12Output_ && inputConfig_.patternSize.height == 2 && hwAvailable_) {
+ 		Size full(inputCfg.size.width & ~1u, inputCfg.size.height & ~1u);
++		BayerFormat bayer = BayerFormat::fromPixelFormat(inputCfg.pixelFormat);
+ 
+-		hwIsp_ = T545Isp::create(BayerFormat::fromPixelFormat(inputCfg.pixelFormat), full,
+-					 inputConfig_.stride, outputCfg.size);
+-		if (hwIsp_)
++		if (T545Isp::supports(bayer, full, outputCfg.size)) {
++			hwConfigured_ = true;
++			hwFormat_ = bayer;
++			hwFullSize_ = full;
++			hwInStride_ = inputConfig_.stride;
+ 			window_ = Rectangle(full);
++		}
+ 	}
+-	if (!hwIsp_) {
++	if (!hwConfigured_) {
+ 		/* the CPU debayer crops, and needs the interpolation border around the output */
+ 		unsigned int border = inputConfig_.patternSize.height == 2 ? 0 : inputConfig_.patternSize.height;
+ 
+@@ -1392,18 +1398,22 @@ int DebayerCpu::configureStill(const StreamConfiguration &inputCfg, const Stream
+ 	DebayerInputConfig config;
+ 
+ 	stillIsp_.reset();
++	stillConfigured_ = false;
+ 	stillPreviewOut_ = -1;
+-	if (!hwIsp_ || outputCfg.pixelFormat != formats::NV12 || getInputConfig(inputCfg.pixelFormat, config) ||
++	if (!hwConfigured_ || outputCfg.pixelFormat != formats::NV12 || getInputConfig(inputCfg.pixelFormat, config) ||
+ 	    config.patternSize.height != 2)
+ 		return -ENOTSUP;
+ 
+ 	Size full(inputCfg.size.width & ~1u, inputCfg.size.height & ~1u);
+-	stillIsp_ = T545Isp::create(BayerFormat::fromPixelFormat(inputCfg.pixelFormat), full, inputCfg.stride,
+-				    outputCfg.size);
+-	if (!stillIsp_)
++	BayerFormat bayer = BayerFormat::fromPixelFormat(inputCfg.pixelFormat);
++	if (!T545Isp::supports(bayer, full, outputCfg.size) ||
++	    outSize_.width > full.width || outSize_.height > full.height)
+ 		return -EINVAL;
+ 
+-	stillPreviewOut_ = stillIsp_->addOutput(outSize_);
++	stillConfigured_ = true;
++	stillFormat_ = bayer;
++	stillFullSize_ = full;
++	stillInStride_ = inputCfg.stride;
+ 	stillSize_ = outputCfg.size;
+ 	stillStride_ = std::get<0>(strideAndFrameSize(formats::NV12, stillSize_));
+ 	LOG(Debayer, Info) << "Stills: " << full << " -> " << stillSize_ << " (viewfinder " << outSize_ << ")";
+@@ -1487,6 +1497,23 @@ void DebayerCpu::processStill(uint32_t frame, FrameBuffer *input, FrameBuffer *s
+ 
+ int DebayerCpu::start()
+ {
++	if (hwConfigured_ && !hwIsp_) {
++		hwIsp_ = T545Isp::create(hwFormat_, hwFullSize_, hwInStride_, outSize_);
++		if (!hwIsp_ && window_.size() != outSize_) {
++			LOG(Debayer, Error) << "Failed to open hardware ISP for scaled output " << outSize_;
++			return -ENODEV;
++		}
++	}
++	if (stillConfigured_ && !stillIsp_) {
++		stillIsp_ = T545Isp::create(stillFormat_, stillFullSize_, stillInStride_, stillSize_);
++		if (!stillIsp_) {
++			LOG(Debayer, Error) << "Failed to open hardware ISP for still output " << stillSize_;
++			hwIsp_.reset();
++			return -ENODEV;
++		}
++		stillPreviewOut_ = stillIsp_->addOutput(outSize_);
++	}
++
+ 	for (auto &thread : threads_)
+ 		thread->start();
+ 
+@@ -1500,6 +1527,11 @@ void DebayerCpu::stop()
+ 
+ 	for (auto &thread : threads_)
+ 		thread->wait();
++
++	/* Release CMA dma-bufs and /dev/cvp-t545-isp fd when idle */
++	hwIsp_.reset();
++	stillIsp_.reset();
++	stillPreviewOut_ = -1;
+ }
+ 
+ SizeRange DebayerCpu::sizes(PixelFormat inputFormat, const Size &inputSize)
+diff --git a/src/libcamera/software_isp/debayer_cpu.h b/src/libcamera/software_isp/debayer_cpu.h
+index ff3ef5e45..7eabb2beb 100644
+--- a/src/libcamera/software_isp/debayer_cpu.h
++++ b/src/libcamera/software_isp/debayer_cpu.h
+@@ -187,6 +187,10 @@ private:
+ 	/* t545: debayer on the Titan 170 BPS (/dev/t545-isp); the threads only do statistics and post-processing */
+ 	std::unique_ptr<T545Isp> hwIsp_;
+ 	bool hwAvailable_ = false;	/* /dev/t545-isp usable: outputs may be scaled */
++	bool hwConfigured_ = false;
++	BayerFormat hwFormat_;
++	Size hwFullSize_;
++	unsigned int hwInStride_ = 0;
+ 	Size outSize_;			/* output size (= window_ size unless the hardware path scales) */
+ 	HwPhase hwPhase_ = HwPhase::Off;
+ 	/* what the Post phase of the threads writes: output hwPostOut_ of hwPostIsp_ into hwDst* */
+@@ -197,6 +201,10 @@ private:
+ 	unsigned int hwDstStride_ = 0;
+ 	/* stills from the larger sensor mode: their own BPS frame, output 0 = still, stillPreviewOut_ = viewfinder */
+ 	std::unique_ptr<T545Isp> stillIsp_;
++	bool stillConfigured_ = false;
++	BayerFormat stillFormat_;
++	Size stillFullSize_;
++	unsigned int stillInStride_ = 0;
+ 	int stillPreviewOut_ = -1;
+ 	Size stillSize_;
+ 	unsigned int stillStride_ = 0;
+diff --git a/src/libcamera/software_isp/t545_isp.cpp b/src/libcamera/software_isp/t545_isp.cpp
+index 3796620c3..e1b6a378a 100644
+--- a/src/libcamera/software_isp/t545_isp.cpp
++++ b/src/libcamera/software_isp/t545_isp.cpp
+@@ -51,7 +51,7 @@ LOG_DECLARE_CATEGORY(Debayer)
+ /* node of t545-icp.ko: Android's ueventd rule "/dev/cvp* 0660 system camera" lets cameraserver open it */
+ static const char *const kIspNode = "/dev/cvp-t545-isp";
+ /* lens shading grids lsc_<width>x<height>.txt (see loadLsc()); LIBCAMERA_T545_LSC_DIR overrides */
+-static const char *const kLscDir = "/cache/t545/etc/libcamera";
++static const char *const kLscDir = "/vendor/etc/libcamera";
+ 
+ /* whether the hardware path can be used at all (decides early, before any stream is configured, if outputs may scale) */
+ bool T545Isp::available()
+@@ -112,19 +112,46 @@ bool T545Isp::blocks(const std::vector<Tap> &t, unsigned int step, std::vector<B
+ 	return true;
+ }
+ 
++bool T545Isp::supports(const BayerFormat &format, const Size &size, const Size &outSize)
++{
++	if (!available())
++		return false;
++
++	const bool fmtOk =
++		(format.bitDepth == 8 && format.packing == BayerFormat::Packing::None) ||
++		(format.bitDepth == 10 && format.packing == BayerFormat::Packing::CSI2);
++	if (!fmtOk)
++		return false;
++
++	switch (format.order) {
++	case BayerFormat::RGGB:
++	case BayerFormat::GRBG:
++	case BayerFormat::BGGR:
++	case BayerFormat::GBRG:
++		break;
++	default:
++		return false;
++	}
++
++	if (size.width < 64 || size.height < 64 || size.width > kMaxWidth || (size.width & 1) ||
++	    (size.height & 1))
++		return false;
++
++	return outSize.width <= size.width && outSize.height <= size.height &&
++	       outSize.width >= 2 && outSize.height >= 2 &&
++	       !(outSize.width & 1) && !(outSize.height & 1);
++}
++
+ std::unique_ptr<T545Isp> T545Isp::create(const BayerFormat &format, const Size &size,
+ 					 unsigned int inStride, const Size &outSize)
+ {
+-	if (!available())
++	if (!supports(format, size, outSize))
+ 		return nullptr;
+ 
+-	unsigned int inFormat;
+-	if (format.bitDepth == 8 && format.packing == BayerFormat::Packing::None)
+-		inFormat = T545_ISP_FMT_RAW8;
+-	else if (format.bitDepth == 10 && format.packing == BayerFormat::Packing::CSI2)
+-		inFormat = T545_ISP_FMT_MIPI10;
+-	else
+-		return nullptr;
++	unsigned int inFormat =
++		(format.bitDepth == 10 && format.packing == BayerFormat::Packing::CSI2)
++			? T545_ISP_FMT_MIPI10
++			: T545_ISP_FMT_RAW8;
+ 
+ 	unsigned int bayer;
+ 	switch (format.order) {
+@@ -144,12 +171,8 @@ std::unique_ptr<T545Isp> T545Isp::create(const BayerFormat &format, const Size &
+ 		return nullptr;
+ 	}
+ 
+-	if (size.width < 64 || size.height < 64 || size.width > kMaxWidth || (size.width & 1) ||
+-	    (size.height & 1))
+-		return nullptr;
+-
+-	int fd = open(kIspNode, O_RDWR | O_CLOEXEC);
+-	if (fd < 0) {
++	UniqueFD devFd(open(kIspNode, O_RDWR | O_CLOEXEC));
++	if (!devFd.isValid()) {
+ 		LOG(Debayer, Info) << "No hardware ISP (" << kIspNode << ": " << strerror(errno) << ")";
+ 		return nullptr;
+ 	}
+@@ -161,7 +184,7 @@ std::unique_ptr<T545Isp> T545Isp::create(const BayerFormat &format, const Size &
+ 	if (!isp->validOutputSize(outSize))
+ 		return nullptr;
+ 	isp->hwGamma_ = !(hwGamma && !strcmp(hwGamma, "0"));
+-	isp->dev_ = UniqueFD(fd);
++	isp->dev_ = std::move(devFd);
+ 	isp->loadLsc(size);
+ 	isp->inFormat_ = inFormat;
+ 	isp->bayer_ = bayer;
+diff --git a/src/libcamera/software_isp/t545_isp.h b/src/libcamera/software_isp/t545_isp.h
+index e5f42c5a4..dd7bf5191 100644
+--- a/src/libcamera/software_isp/t545_isp.h
++++ b/src/libcamera/software_isp/t545_isp.h
+@@ -34,6 +34,7 @@ public:
+ 	~T545Isp();
+ 
+ 	static bool available();
++	static bool supports(const BayerFormat &format, const Size &size, const Size &outSize);
+ 	/* another output made from the same processed frame (e.g. a viewfinder next to a still); its index, or -1 */
+ 	int addOutput(const Size &outSize);
+ 	const Size &outputSize(unsigned int out = 0) const { return outputs_[out].size; }

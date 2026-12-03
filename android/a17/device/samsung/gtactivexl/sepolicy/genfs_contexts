@@ -48,3 +48,28 @@ genfscon sysfs /devices/platform/soc@0/c440000.spmi/spmi-0/0-00/c440000.spmi:pmi
 genfscon sysfs /devices/platform/a0000000.rmtfs u:object_r:sysfs_t545_rmtfs:s0
 # UDC state read by UsbDeviceManager (config_enableUdcSysfsUsbStateUpdate, A17N38)
 genfscon sysfs /devices/platform/soc@0/a6f8800.usb/a600000.dwc3/udc u:object_r:sysfs_udc:s0
+# Goodix GW32J1 fingerprint sysfs class + platform node (A17N42)
+genfscon sysfs /class/fingerprint u:object_r:sysfs_fingerprint:s0
+genfscon sysfs /devices/platform/goodix-fp u:object_r:sysfs_fingerprint:s0
+genfscon sysfs /devices/platform/t545-goodix-fp u:object_r:sysfs_fingerprint:s0
+genfscon sysfs /devices/platform/goodix-fp/wakeup u:object_r:sysfs_wakeup:s0
+# S2MM005 PDIC wakeup source (BOOT_A1715)
+genfscon sysfs /devices/platform/soc@0/ac0000.geniqup/a88000.i2c/i2c-13/13-0033/wakeup u:object_r:sysfs_wakeup:s0
+# DWC3 USB role switch read by t545-usb-recover
+genfscon sysfs /devices/platform/soc@0/a6f8800.usb/a600000.dwc3/usb_role u:object_r:sysfs_usb_role:s0
+
+# IPA wakeup source (system_suspend, A17N47)
+genfscon sysfs /devices/platform/soc@0/1e40000.ipa/wakeup u:object_r:sysfs_wakeup:s0
+
+# Adreno 615 devfreq (Power HAL GPU boost + vendor_init polling_interval/min_freq)
+genfscon sysfs /class/devfreq u:object_r:sysfs_devfreq_gpu:s0
+genfscon sysfs /devices/platform/soc@0/5000000.gpu/devfreq u:object_r:sysfs_devfreq_gpu:s0
+# Thermal zones and cooling devices (android.hardware.thermal-service.t545)
+genfscon sysfs /class/thermal u:object_r:sysfs_thermal:s0
+genfscon sysfs /devices/virtual/thermal u:object_r:sysfs_thermal:s0
+# VM swappiness tuning (vendor_init)
+genfscon proc /sys/vm/swappiness u:object_r:proc_swappiness:s0
+# DWC3 + USB2 PHY runtime PM control (t545-usb-recover: "on" when PC USB/OTG active, "auto" on battery)
+genfscon sysfs /devices/platform/soc@0/a6f8800.usb/power/control u:object_r:sysfs_usb_rpm:s0
+genfscon sysfs /devices/platform/soc@0/a6f8800.usb/a600000.dwc3/power/control u:object_r:sysfs_usb_rpm:s0
+genfscon sysfs /devices/platform/soc@0/88e2000.phy/power/control u:object_r:sysfs_usb_rpm:s0

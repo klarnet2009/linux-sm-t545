@@ -1,0 +1,8 @@
+Upstream: https://git.libcamera.org/libcamera/libcamera.git
+Base tag: v0.7.2 (bdbf1453fb63cc7f40157ae86fcb0f9b7c57d773)
+Branch head: t545-isp-a17 (commit da0958533)
+Licence: LGPL-2.1-or-later (Android HAL files Apache-2.0 where noted)
+
+libcamera-t545-isp-a17.diff is the full clean text diff from v0.7.2..da0958533
+(excluding vendored meson subprojects/). 0001-t545-p0-p1-camera-audit-da0958533.diff
+isolates the final P0/P1 camera HAL/IPA/pipeline audit commit.

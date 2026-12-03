@@ -4,11 +4,14 @@
      unless the device address names "CARD_<c>_DEV_<d>". Routes are set by "t545-setup.sh adsp" (as on the A16 image):
        MultiMedia1 = pcm C0D0p -> SECONDARY_MI2S_RX -> two CS35L41 (speaker)
        MultiMedia2 = pcm C0D2c <- INT3_MI2S_TX <- DEC1 <- AMIC1 (main mic; capture on MultiMedia1 would drop the speaker route)
+       VoiceMMode1 = pcm C0D5p+c <-> q6voice ADSP MVM/CVP (managed by primary::VoiceCallController on AudioMode::IN_CALL)
      The q6 back ends run at 48 kHz; the mic back end takes mono only (2 channels: hw_params EINVAL). -->
 <module name="primary" halVersion="3.0">
     <attachedDevices>
         <item>Speaker</item>
         <item>Built-In Mic</item>
+        <item>Telephony Tx</item>
+        <item>Telephony Rx</item>
     </attachedDevices>
     <defaultOutputDevice>Speaker</defaultOutputDevice>
     <mixPorts>
@@ -28,13 +31,24 @@
         </devicePort>
         <devicePort tagName="Wired Headphones" type="AUDIO_DEVICE_OUT_WIRED_HEADPHONE" role="sink">
         </devicePort>
+        <devicePort tagName="Telephony Tx" type="AUDIO_DEVICE_OUT_TELEPHONY_TX" role="sink">
+            <profile name="" format="AUDIO_FORMAT_PCM_16_BIT"
+                     samplingRates="8000,16000" channelMasks="AUDIO_CHANNEL_OUT_MONO"/>
+        </devicePort>
         <devicePort tagName="Built-In Mic" type="AUDIO_DEVICE_IN_BUILTIN_MIC" role="source" address="CARD_0_DEV_2">
+        </devicePort>
+        <devicePort tagName="Wired Headset Mic" type="AUDIO_DEVICE_IN_WIRED_HEADSET" role="source" address="CARD_0_DEV_2">
+        </devicePort>
+        <devicePort tagName="Telephony Rx" type="AUDIO_DEVICE_IN_TELEPHONY_RX" role="source">
+            <profile name="" format="AUDIO_FORMAT_PCM_16_BIT"
+                     samplingRates="8000,16000" channelMasks="AUDIO_CHANNEL_IN_MONO"/>
         </devicePort>
     </devicePorts>
     <routes>
-        <route type="mix" sink="Speaker" sources="primary output"/>
-        <route type="mix" sink="Wired Headset" sources="primary output"/>
-        <route type="mix" sink="Wired Headphones" sources="primary output"/>
-        <route type="mix" sink="primary input" sources="Built-In Mic"/>
+        <route type="mix" sink="Speaker" sources="primary output,Telephony Rx"/>
+        <route type="mix" sink="Wired Headset" sources="primary output,Telephony Rx"/>
+        <route type="mix" sink="Wired Headphones" sources="primary output,Telephony Rx"/>
+        <route type="mix" sink="Telephony Tx" sources="Built-In Mic,Wired Headset Mic"/>
+        <route type="mix" sink="primary input" sources="Built-In Mic,Wired Headset Mic"/>
     </routes>
 </module>

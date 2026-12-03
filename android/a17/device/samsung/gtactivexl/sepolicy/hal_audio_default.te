@@ -1,0 +1,3 @@
+# SPDX-License-Identifier: Apache-2.0
+# T545 Audio HAL IN_CALL q6voice coordination property
+get_prop(hal_audio_default, vendor_t545_voice_prop)

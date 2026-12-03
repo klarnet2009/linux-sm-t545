@@ -1,0 +1,21 @@
+# SPDX-License-Identifier: Apache-2.0
+# android.hardware.biometrics.fingerprint-service.lineage + stock fingerprint.default.so (Goodix GW32J1 + securefp/authhat/skeymast)
+allow hal_fingerprint_default tee_device:chr_file rw_file_perms;
+allow hal_fingerprint_default ion_device:chr_file rw_file_perms;
+allow hal_fingerprint_default goodix_fp_device:chr_file rw_file_perms;
+# Netlink socket (route 25) for Goodix IRQ notifications from t545-goodix-fp.ko
+allow hal_fingerprint_default self:netlink_socket create_socket_perms_no_ioctl;
+# /vendor/firmware_mnt -> /vendor/firmware/apnhlos (securefp, authhat, skeymast)
+allow hal_fingerprint_default vendor_file:lnk_file read;
+allow hal_fingerprint_default vendor_firmware_file:dir search;
+r_dir_file(hal_fingerprint_default, firmware_file)
+# /data/vendor/biometrics/* template & TA metadata storage
+allow hal_fingerprint_default vendor_data_file:dir search;
+allow hal_fingerprint_default fingerprint_vendor_data_file:dir create_dir_perms;
+allow hal_fingerprint_default fingerprint_vendor_data_file:file create_file_perms;
+# /sys/class/fingerprint/fingerprint/* (type_check, name, vendor, adm) and battery temp
+allow hal_fingerprint_default sysfs_fingerprint:dir r_dir_perms;
+allow hal_fingerprint_default sysfs_fingerprint:file rw_file_perms;
+r_dir_file(hal_fingerprint_default, sysfs_batteryinfo)
+# Lineage FingerprintConfig properties
+get_prop(hal_fingerprint_default, vendor_fingerprint_prop)

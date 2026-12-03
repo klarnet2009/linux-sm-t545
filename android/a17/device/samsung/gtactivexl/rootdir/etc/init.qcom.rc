@@ -5,8 +5,11 @@ import /vendor/etc/init/hw/init.qcom.usb.rc
 on init
     # cpusets: 0-5 little (Cortex-A55), 6-7 big (Cortex-A75)
     write /dev/cpuset/foreground/cpus 0-7
+    write /dev/cpuset/foreground_window/cpus 0-7
     write /dev/cpuset/background/cpus 0-5
     write /dev/cpuset/system-background/cpus 0-5
+    write /dev/cpuset/restricted/cpus 0-5
+    write /dev/cpuset/camera-daemon/cpus 0-7
     write /dev/cpuset/top-app/cpus 0-7
 
 on fs
@@ -19,6 +22,8 @@ on fs
 on post-fs
     # GPU microcode + Samsung-signed zap shader in one firmware directory (firmware_class takes one extra path)
     exec - root root -- /vendor/bin/t545-setup.sh fw
+    # QSEECOM/ION + Goodix GW32J1 modules (before late-fs/early_hal starts vendor.gatekeeper-t545)
+    exec - root root -- /vendor/bin/t545-setup.sh fp
     # audio DSP + mixer routes in the background (firmware load and authentication take ~1.4 s)
     start vendor.t545_adsp
 
@@ -40,18 +45,39 @@ on post-fs-data
     mkdir /data/vendor/nfc 0770 nfc nfc
     mkdir /data/vendor/nfc/param 0770 nfc nfc
     exec - root root -- /vendor/bin/t545-setup.sh nfc
+    # Fingerprint template & TA metadata directories (before class late_start starts vendor.fingerprint-default)
+    mkdir /data/vendor/biometrics 0770 system system
+    mkdir /data/vendor/biometrics/fp 0770 system system
+    mkdir /data/vendor/biometrics/fp/User_0 0770 system system
+    mkdir /data/vendor/biometrics/meta 0770 system system
+    mkdir /data/vendor/biometrics/bk 0770 system system
+    mkdir /data/vendor/biometrics/ta 0770 system system
 
 on boot
     chown system system /sys/class/backlight/panel/brightness
     chmod 0664 /sys/class/backlight/panel/brightness
+    # uclamp baseline defaults (active once /vendor/etc/task_profiles.json restores /dev/cpuctl)
+    write /dev/cpuctl/top-app/cpu.uclamp.min 10
+    write /dev/cpuctl/top-app/cpu.uclamp.max max
+    write /dev/cpuctl/foreground/cpu.uclamp.min 0
+    write /dev/cpuctl/foreground/cpu.uclamp.max max
+    write /dev/cpuctl/background/cpu.uclamp.max 50
+    write /dev/cpuctl/system-background/cpu.uclamp.max 50
+    write /dev/cpuctl/dex2oat/cpu.uclamp.max 80
 
 on property:sys.boot_completed=1
     write /sys/devices/system/cpu/cpufreq/policy0/scaling_governor schedutil
     write /sys/devices/system/cpu/cpufreq/policy6/scaling_governor schedutil
-    # GPU floor at its maximum (430 MHz = speed bin fuse 90), as the A16 image: simple_ondemand starts every burst at 180 MHz;
-    # measured 08.11 on A17: launcher drawer p90 36 -> 19 ms, Settings scroll p50 10 -> 7 ms
-    write /sys/class/devfreq/5000000.gpu/min_freq 430000000
+    # Unpin GPU floor to 180 MHz with 10 ms devfreq polling; Power HAL boosts to 355/430 MHz on touch/launch/rendering
+    write /sys/class/devfreq/5000000.gpu/min_freq 180000000
+    write /sys/class/devfreq/5000000.gpu/polling_interval 10
+    # VM & ZRAM tuning (comp_algorithm must be set before swapon_all initializes zram0)
+    write /proc/sys/vm/page-cluster 0
+    write /proc/sys/vm/swappiness 100
+    write /sys/block/zram0/comp_algorithm lz4
     swapon_all /vendor/etc/fstab.qcom
+    # Start libperfmgr Power HAL HintManager & ThermalStateListener
+    setprop vendor.powerhal.init 1
     # Android is up: zero the stub's boot counter, otherwise from the 3rd boot the initramfs keeps the debug init ("previous boot died")
     insmod /vendor/lib/modules/t545-bootcount.ko
 

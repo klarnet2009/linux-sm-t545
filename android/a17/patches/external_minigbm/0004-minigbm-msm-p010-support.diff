@@ -1,0 +1,28 @@
+diff --git a/msm.c b/msm.c
+index 90a602c..484f517 100644
+--- a/msm.c
++++ b/msm.c
+@@ -72,9 +72,8 @@ static unsigned get_pitch_alignment(struct bo *bo)
+ {
+ 	switch (bo->meta.format) {
+ 	case DRM_FORMAT_NV12:
+-		return VENUS_STRIDE_ALIGN;
+ 	case DRM_FORMAT_P010:
+-		return VENUS_STRIDE_ALIGN * 2;
++		return VENUS_STRIDE_ALIGN;
+ 	case DRM_FORMAT_YVU420:
+ 	case DRM_FORMAT_YVU420_ANDROID:
+ 		/* TODO other YUV formats? */
+@@ -269,9 +268,11 @@ static int msm_init(struct driver *drv)
+ 	/* Android CTS tests require this. */
+ 	drv_add_combination(drv, DRM_FORMAT_BGR888, &LINEAR_METADATA, BO_USE_SW_MASK);
+ 
++	drv_modify_combination(drv, DRM_FORMAT_P010, &LINEAR_METADATA,
++			       BO_USE_SCANOUT | BO_USE_SW_READ_OFTEN | BO_USE_SW_READ_RARELY);
+ #ifdef SC_7280
+ 	drv_modify_combination(drv, DRM_FORMAT_P010, &LINEAR_METADATA,
+-			       BO_USE_SCANOUT | BO_USE_HW_VIDEO_ENCODER);
++			       BO_USE_HW_VIDEO_ENCODER);
+ #endif
+ 
+ 	drv_modify_linear_combinations(drv);

@@ -9,3 +9,7 @@ allow vendor_init sysfs_backlight:dir r_dir_perms;
 allow vendor_init sysfs_backlight:file { r_file_perms setattr };
 # vendor build.prop sets vendor.minigbm.debug
 set_prop(vendor_init, vendor_gpu_prop)
+# vendor build.prop sets persist.vendor.fingerprint.{type,sensor_strength}
+set_prop(vendor_init, vendor_fingerprint_prop)
+# init.qcom.rc: write /proc/sys/vm/swappiness
+allow vendor_init proc_swappiness:file w_file_perms;

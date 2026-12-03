@@ -3,3 +3,10 @@ vendor.minigbm.         u:object_r:vendor_gpu_prop:s0
 vendor.mesa.            u:object_r:vendor_gpu_prop:s0
 vendor.hwc.drm.         u:object_r:vendor_default_prop:s0
 vendor.t545.            u:object_r:vendor_t545_prop:s0
+vendor.t545.voice.      u:object_r:vendor_t545_voice_prop:s0
+persist.vendor.fingerprint.type                 u:object_r:vendor_fingerprint_prop:s0 exact string
+persist.vendor.fingerprint.sensor_location      u:object_r:vendor_fingerprint_prop:s0 exact string
+persist.vendor.fingerprint.sensor_id            u:object_r:vendor_fingerprint_prop:s0 exact int
+persist.vendor.fingerprint.sensor_strength      u:object_r:vendor_fingerprint_prop:s0 exact int
+persist.vendor.fingerprint.navigation_gesture   u:object_r:vendor_fingerprint_prop:s0 exact bool
+persist.vendor.fingerprint.detect_interaction   u:object_r:vendor_fingerprint_prop:s0 exact bool

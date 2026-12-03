@@ -10,9 +10,33 @@ PRODUCT_AAPT_PREF_CONFIG := hdpi
 TARGET_SCREEN_HEIGHT := 1920
 TARGET_SCREEN_WIDTH := 1200
 
-$(call inherit-product, frameworks/native/build/tablet-10in-xhdpi-2048-dalvik-heap.mk)
+# Static framework overlay (power_profile.xml is not overlayable via RRO)
+DEVICE_PACKAGE_OVERLAYS += $(LOCAL_PATH)/overlay
 
-PRODUCT_SOONG_NAMESPACES += $(LOCAL_PATH)
+# 4 GB tablet Dalvik heap (replaces 2 GB tablet-10in-xhdpi-2048-dalvik-heap.mk)
+PRODUCT_VENDOR_PROPERTIES += \
+    dalvik.vm.heapstartsize=16m \
+    dalvik.vm.heapgrowthlimit=256m \
+    dalvik.vm.heapsize=512m \
+    dalvik.vm.heaptargetutilization=0.6 \
+    dalvik.vm.heapminfree=4m \
+    dalvik.vm.heapmaxfree=16m
+
+# 4 GB HWUI caches & SurfaceFlinger triple-buffering (system properties; vendor_init cannot set default_prop/surfaceflinger_prop)
+PRODUCT_SYSTEM_PROPERTIES += \
+    ro.hwui.texture_cache_size=96 \
+    ro.hwui.layer_cache_size=64 \
+    ro.hwui.r_buffer_cache_size=12 \
+    ro.hwui.path_cache_size=32 \
+    ro.hwui.drop_shadow_cache_size=8 \
+    ro.hwui.texture_cache_flushrate=0.4 \
+    ro.surface_flinger.max_frame_buffer_acquired_buffers=3
+
+PRODUCT_SOONG_NAMESPACES += \
+    $(LOCAL_PATH) \
+    hardware/google/interfaces \
+    hardware/google/pixel/power-libperfmgr \
+    hardware/lineage/interfaces/power-libperfmgr
 
 # Boot glue: fstab, init, bring-up script
 PRODUCT_COPY_FILES += \
@@ -20,6 +44,9 @@ PRODUCT_COPY_FILES += \
     $(LOCAL_PATH)/rootdir/etc/init.qcom.rc:$(TARGET_COPY_OUT_VENDOR)/etc/init/hw/init.qcom.rc \
     $(LOCAL_PATH)/rootdir/etc/init.qcom.usb.rc:$(TARGET_COPY_OUT_VENDOR)/etc/init/hw/init.qcom.usb.rc \
     $(LOCAL_PATH)/rootdir/etc/ueventd.qcom.rc:$(TARGET_COPY_OUT_VENDOR)/etc/ueventd.rc \
+    $(LOCAL_PATH)/rootdir/etc/task_profiles.json:$(TARGET_COPY_OUT_VENDOR)/etc/task_profiles.json \
+    $(LOCAL_PATH)/rootdir/etc/display_settings.xml:$(TARGET_COPY_OUT_VENDOR)/etc/display_settings.xml \
+    $(LOCAL_PATH)/power/powerhint.json:$(TARGET_COPY_OUT_VENDOR)/etc/powerhint.json \
     $(LOCAL_PATH)/rootdir/bin/t545-setup.sh:$(TARGET_COPY_OUT_VENDOR)/bin/t545-setup.sh
 
 # Graphics: Mesa 26.2.5 freedreno/turnip for the Adreno 615 (NDK cross build from /build2/mesa, prebuilt: the AOSP 17 Mesa tree
@@ -48,7 +75,8 @@ PRODUCT_PACKAGES += \
     android.hardware.composer.hwc3-service.drm \
     T545FrameworkOverlay \
     T545SettingsProviderOverlay \
-    T545WifiOverlay
+    T545WifiOverlay \
+    T545SystemUIOverlay
 PRODUCT_VENDOR_PROPERTIES += \
     ro.hardware.egl=mesa \
     ro.hardware.vulkan=freedreno \
@@ -56,14 +84,14 @@ PRODUCT_VENDOR_PROPERTIES += \
     ro.opengles.version=196610 \
     ro.sf.lcd_density=240 \
     vendor.hwc.drm.device=/dev/dri/card1 \
-    vendor.minigbm.debug=nocompression \
-    debug.hwui.renderer=skiavk
+    debug.hwui.renderer=skiavk \
+    debug.renderengine.backend=skiavkthreaded
 # HWUI on Vulkan (turnip): notification shade at 60 Hz, 4 runs each with a fresh SystemUI (09.11): skiavk 4.5-8.7 % jank, p50 15 ms;
 # skiagl 9-16 %, p50 17-18 ms. 8 apps launched on skiavk without crashes. (GL apps still use Mesa freedreno GL.)
 PRODUCT_COPY_FILES += \
     frameworks/native/data/etc/android.hardware.opengles.aep.xml:$(TARGET_COPY_OUT_VENDOR)/etc/permissions/android.hardware.opengles.aep.xml \
     frameworks/native/data/etc/android.hardware.vulkan.level-1.xml:$(TARGET_COPY_OUT_VENDOR)/etc/permissions/android.hardware.vulkan.level.xml \
-    frameworks/native/data/etc/android.hardware.vulkan.version-1_1.xml:$(TARGET_COPY_OUT_VENDOR)/etc/permissions/android.hardware.vulkan.version.xml \
+    frameworks/native/data/etc/android.hardware.vulkan.version-1_3.xml:$(TARGET_COPY_OUT_VENDOR)/etc/permissions/android.hardware.vulkan.version.xml \
     frameworks/native/data/etc/android.hardware.vulkan.compute-0.xml:$(TARGET_COPY_OUT_VENDOR)/etc/permissions/android.hardware.vulkan.compute.xml
 
 # GPU microcode (Qualcomm files from the stock vendor partition, kept on the build server only); the Samsung-signed
@@ -72,18 +100,25 @@ PRODUCT_COPY_FILES += \
     vendor/samsung/gtactivexl/firmware/a630_sqe.fw:$(TARGET_COPY_OUT_VENDOR)/firmware/a630_sqe.fw \
     vendor/samsung/gtactivexl/firmware/a630_gmu.bin:$(TARGET_COPY_OUT_VENDOR)/firmware/a630_gmu.bin
 
-# No TrustZone on mainline: software KeyMint (+ SecureClock, SharedSecret) and Gatekeeper
+# Software KeyMint (+ SecureClock, SharedSecret) + T545 TZ-backed Gatekeeper (skeymast + SoftSharedSecret dual-signer)
 PRODUCT_PACKAGES += \
     android.hardware.security.keymint-service.nonsecure \
-    com.android.hardware.gatekeeper.nonsecure
+    android.hardware.gatekeeper-service.t545
 
 # Health (power_supply class of the SM5705 drivers), power, audio (AIDL default HAL: its primary module plays/records on ALSA card 0,
 # the q6 card of the ADSP; routes and amp gain by "t545-setup.sh adsp" with tinymix)
 PRODUCT_PACKAGES += \
     android.hardware.health-service.example \
-    android.hardware.power-service.example \
+    android.hardware.power-service.lineage-libperfmgr \
+    android.hardware.thermal-service.t545 \
     com.android.hardware.audio \
     tinymix.vendor
+# Power HAL (libperfmgr) interaction tuning: no downstream fb idle_state sysfs node on mainline DRM
+PRODUCT_VENDOR_PROPERTIES += \
+    vendor.powerhal.disp.idle_support=false \
+    vendor.powerhal.interaction.min=500 \
+    vendor.powerhal.interaction.max=2500 \
+    vendor.powerhal.interaction.offset=200
 # (the HAL fills its whole ALSA buffer before the start: needs the kernel's q6asm-dai prefill fix, boot image A1710 and later;
 # with older kernels playback stalled after two periods)
 # audio configs as on cuttlefish: without audio_effects_config.xml the effect HAL died, audioserver kept restarting and system_server
@@ -196,9 +231,8 @@ PRODUCT_COPY_FILES += \
     frameworks/native/data/etc/android.hardware.sensor.light.xml:$(TARGET_COPY_OUT_VENDOR)/etc/permissions/android.hardware.sensor.light.xml \
     frameworks/native/data/etc/android.hardware.sensor.proximity.xml:$(TARGET_COPY_OUT_VENDOR)/etc/permissions/android.hardware.sensor.proximity.xml
 
-# No modem (Wi-Fi-only tablet); no ashmem driver (memfd, with the ASHMEM_GET_SIZE shim in the kernel)
+# No ashmem driver (memfd, with the ASHMEM_GET_SIZE shim in the kernel)
 PRODUCT_SYSTEM_PROPERTIES += \
-    ro.radio.noril=yes \
     sys.use_memfd=true
 # Release builds (T545_RELEASE=true in the build environment): no author adb key, adb off until the user enables it, no
 # bring-up logging (init.t545.debug.rc) and no root adbd (init.t545.debug.system_ext.rc).
@@ -219,12 +253,13 @@ endif
 # /data/media, as a current Android (the A16 image set the same props)
 $(call inherit-product, $(SRC_TARGET_DIR)/product/emulated_storage.mk)
 PRODUCT_SYSTEM_PROPERTIES += \
-    dalvik.vm.dex2oat-threads=2
+    dalvik.vm.dex2oat-threads=4
 
 PRODUCT_COPY_FILES += \
     frameworks/native/data/etc/tablet_core_hardware.xml:$(TARGET_COPY_OUT_VENDOR)/etc/permissions/tablet_core_hardware.xml \
     frameworks/native/data/etc/android.hardware.touchscreen.multitouch.jazzhand.xml:$(TARGET_COPY_OUT_VENDOR)/etc/permissions/android.hardware.touchscreen.multitouch.jazzhand.xml \
-    frameworks/native/data/etc/android.hardware.usb.accessory.xml:$(TARGET_COPY_OUT_VENDOR)/etc/permissions/android.hardware.usb.accessory.xml
+    frameworks/native/data/etc/android.hardware.usb.accessory.xml:$(TARGET_COPY_OUT_VENDOR)/etc/permissions/android.hardware.usb.accessory.xml \
+    frameworks/native/data/etc/android.hardware.usb.host.xml:$(TARGET_COPY_OUT_VENDOR)/etc/permissions/android.hardware.usb.host.xml
 
 # Venus hardware video encoder (A17 port of the A16 setup): out-of-tree videobuf2-dma-contig / v4l2-mem2mem / venus modules built for
 # this kernel (#73) with patches 0001 (sdm670 resources) and 0002 (venc stop_streaming powers the core: a teardown after >2 s idle
@@ -309,3 +344,53 @@ PRODUCT_COPY_FILES += \
 PRODUCT_COPY_FILES += \
     $(LOCAL_PATH)/rootdir/etc/firmware_mnt.keep:$(TARGET_COPY_OUT_VENDOR)/firmware/apnhlos/mountpoint.txt \
     $(LOCAL_PATH)/rootdir/etc/firmware_mnt.keep:$(TARGET_COPY_OUT_VENDOR)/firmware/modem/mountpoint.txt
+
+# Fingerprint (A17N42): Goodix GW32J1 home-button capacitive sensor via out-of-tree t545-qseecom.ko (/dev/qseecom, /dev/ion)
+# + t545-goodix-fp.ko (/dev/goodix_fp, Netlink route 25, gpio_exp 6/15 + TLMM 5; SPI15 stays XPU-locked to TrustZone),
+# stock Samsung BAuth/QSEECom libraries (securefp + authhat + skeymast TAs from /vendor/firmware/apnhlos/image via
+# /vendor/firmware_mnt symlink), LineageOS AIDL IFingerprint V4 wrapper, and android.hardware.gatekeeper-service.t545.
+T545_FP := vendor/samsung/gtactivexl/fp
+$(call soong_config_set,lineage_hardware_biometrics,fpdata_path,/data/vendor/biometrics/fp/User_{})
+PRODUCT_PACKAGES += \
+    vendor_firmware_mnt_symlink \
+    android.hardware.biometrics.fingerprint-service.t545
+PRODUCT_COPY_FILES += \
+    $(T545_FP)/modules/t545-qseecom.ko:$(TARGET_COPY_OUT_VENDOR)/lib/modules/t545-qseecom.ko \
+    $(T545_FP)/modules/t545-goodix-fp.ko:$(TARGET_COPY_OUT_VENDOR)/lib/modules/t545-goodix-fp.ko \
+    $(call find-copy-subdir-files,*,$(T545_FP)/lib64,$(TARGET_COPY_OUT_VENDOR)/lib64) \
+    frameworks/native/data/etc/android.hardware.fingerprint.xml:$(TARGET_COPY_OUT_VENDOR)/etc/permissions/android.hardware.fingerprint.xml
+PRODUCT_VENDOR_PROPERTIES += \
+    ro.hardware.fingerprint=goodix \
+    ro.hardware.keystore=mdfpp \
+    persist.vendor.fingerprint.type=home \
+    persist.vendor.fingerprint.sensor_strength=1
+
+# USB gadget reconnect daemon after host PC sleep/wake
+PRODUCT_PACKAGES += \
+    t545-usb-recover
+
+# LTE + SMS + CSFB Voice (A17N46): custom AIDL V4 QMI-over-QRTR Radio HAL + OOT IPA/rmnet/q6voice modules
+T545_LTE := vendor/samsung/gtactivexl/lte
+PRODUCT_PACKAGES += \
+    android.hardware.radio-service.t545 \
+    CarrierDefaultApp
+PRODUCT_COPY_FILES += \
+    $(T545_LTE)/modules/ipa.ko:$(TARGET_COPY_OUT_VENDOR)/lib/modules/ipa.ko \
+    $(T545_LTE)/modules/rmnet.ko:$(TARGET_COPY_OUT_VENDOR)/lib/modules/rmnet.ko \
+    $(T545_LTE)/modules/q6voice-common.ko:$(TARGET_COPY_OUT_VENDOR)/lib/modules/q6voice-common.ko \
+    $(T545_LTE)/modules/q6cvp.ko:$(TARGET_COPY_OUT_VENDOR)/lib/modules/q6cvp.ko \
+    $(T545_LTE)/modules/q6cvs.ko:$(TARGET_COPY_OUT_VENDOR)/lib/modules/q6cvs.ko \
+    $(T545_LTE)/modules/q6mvm.ko:$(TARGET_COPY_OUT_VENDOR)/lib/modules/q6mvm.ko \
+    $(T545_LTE)/modules/q6voice.ko:$(TARGET_COPY_OUT_VENDOR)/lib/modules/q6voice.ko \
+    $(T545_LTE)/modules/q6voice-dai.ko:$(TARGET_COPY_OUT_VENDOR)/lib/modules/q6voice-dai.ko \
+    frameworks/native/data/etc/android.hardware.telephony.gsm.xml:$(TARGET_COPY_OUT_VENDOR)/etc/permissions/android.hardware.telephony.gsm.xml \
+    frameworks/native/data/etc/android.hardware.telephony.radio.access.xml:$(TARGET_COPY_OUT_VENDOR)/etc/permissions/android.hardware.telephony.radio.access.xml \
+    frameworks/native/data/etc/android.hardware.telephony.subscription.xml:$(TARGET_COPY_OUT_VENDOR)/etc/permissions/android.hardware.telephony.subscription.xml \
+    frameworks/native/data/etc/android.hardware.telephony.data.xml:$(TARGET_COPY_OUT_VENDOR)/etc/permissions/android.hardware.telephony.data.xml \
+    frameworks/native/data/etc/android.hardware.telephony.messaging.xml:$(TARGET_COPY_OUT_VENDOR)/etc/permissions/android.hardware.telephony.messaging.xml \
+    frameworks/native/data/etc/android.hardware.telephony.calling.xml:$(TARGET_COPY_OUT_VENDOR)/etc/permissions/android.hardware.telephony.calling.xml
+PRODUCT_VENDOR_PROPERTIES += \
+    ro.telephony.default_network=9 \
+    telephony.lteOnCdmaDevice=0 \
+    ro.telephony.call_ring.multiple=false \
+    keyguard.no_require_sim=true

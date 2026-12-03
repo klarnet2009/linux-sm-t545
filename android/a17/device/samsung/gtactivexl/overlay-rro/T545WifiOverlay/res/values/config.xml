@@ -5,4 +5,9 @@
          lets a disconnected STA reconnect with the screen off. Also needs DeviceConfig wifi/software_pno_enabled (on by
          default in our Wifi module patch 0002). -->
     <bool name="config_wifiSwPnoEnabled">true</bool>
+
+    <!-- Dynamic Wi-Fi country code (A1715+): accept 802.11d Country IE updates from ath10k/cfg80211
+         and derive country code from AP scan results on this no-RIL tablet (replaces hardcoded LV). -->
+    <bool name="config_wifiDriverSupportedNl80211RegChangedEvent">true</bool>
+    <bool name="config_wifiUpdateCountryCodeFromScanResultGeneric">true</bool>
 </resources>

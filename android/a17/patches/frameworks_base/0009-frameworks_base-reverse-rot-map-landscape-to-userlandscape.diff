@@ -1,0 +1,52 @@
+diff --git a/services/core/java/com/android/server/policy/PhoneWindowManager.java b/services/core/java/com/android/server/policy/PhoneWindowManager.java
+index e17c6ae56..cd73649d5 100644
+--- a/services/core/java/com/android/server/policy/PhoneWindowManager.java
++++ b/services/core/java/com/android/server/policy/PhoneWindowManager.java
+@@ -30,6 +30,7 @@ import static android.content.PermissionChecker.PID_UNKNOWN;
+ import static android.content.pm.ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE;
+ import static android.content.pm.ActivityInfo.SCREEN_ORIENTATION_REVERSE_LANDSCAPE;
+ import static android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE;
++import static android.content.pm.ActivityInfo.SCREEN_ORIENTATION_USER_LANDSCAPE;
+ import static android.content.pm.PackageManager.FEATURE_AUTOMOTIVE;
+ import static android.content.pm.PackageManager.FEATURE_HDMI_CEC;
+ import static android.content.pm.PackageManager.FEATURE_LEANBACK;
+@@ -1068,6 +1069,7 @@ public class PhoneWindowManager implements WindowManagerPolicy {
+                     LineageSettings.System.VOLUME_ANSWER_CALL), false, this,
+                     UserHandle.USER_ALL);
+             updateSettings();
++            updateKidsModeSettings(mKidsModeEnabled);
+         }
+ 
+         @Override public void onChange(boolean selfChange) {
+@@ -3622,6 +3624,17 @@ public class PhoneWindowManager implements WindowManagerPolicy {
+                         true /* isIgnoreOrientationRequestDisabled */,
+                         null /* fromOrientations */, null /* toOrientations */);
+             }
++        } else if (mContext.getResources().getBoolean(R.bool.config_reverseDefaultRotation)) {
++            // Games such as Unity invert LandscapeLeft (ROTATION_90) to REVERSE_LANDSCAPE when
++            // config_reverseDefaultRotation is true. Map fixed landscape requests to USER_LANDSCAPE
++            // so locked portrait defaults to mLandscapeRotation (ROTATION_270, upright) while still
++            // allowing rotation via the floating rotation suggestion button or auto-rotate.
++            mWindowManagerInternal.setOrientationRequestPolicy(
++                    false /* isIgnoreOrientationRequestDisabled */,
++                    new int[]{SCREEN_ORIENTATION_LANDSCAPE,
++                            SCREEN_ORIENTATION_REVERSE_LANDSCAPE},
++                    new int[]{SCREEN_ORIENTATION_USER_LANDSCAPE,
++                            SCREEN_ORIENTATION_USER_LANDSCAPE});
+         } else {
+             mWindowManagerInternal.setOrientationRequestPolicy(
+                     false /* isIgnoreOrientationRequestDisabled */,
+diff --git a/services/core/java/com/android/server/wm/WindowManagerService.java b/services/core/java/com/android/server/wm/WindowManagerService.java
+index b7c7ea467..ccb7bd9ff 100644
+--- a/services/core/java/com/android/server/wm/WindowManagerService.java
++++ b/services/core/java/com/android/server/wm/WindowManagerService.java
+@@ -4952,9 +4952,6 @@ public class WindowManagerService extends IWindowManager.Stub
+      * @return The orientation to use in place of requestedOrientation.
+      */
+     int mapOrientationRequest(int requestedOrientation) {
+-        if (!mIsIgnoreOrientationRequestDisabled) {
+-            return requestedOrientation;
+-        }
+         return mOrientationMapping.get(requestedOrientation, requestedOrientation);
+     }
+ 

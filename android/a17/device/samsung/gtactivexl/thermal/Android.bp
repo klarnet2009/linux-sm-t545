@@ -1,0 +1,27 @@
+// SPDX-License-Identifier: Apache-2.0
+// SM-T545 (SDM670) AIDL IThermal V3 HAL reading /sys/class/thermal/thermal_zone* and cooling_device*.
+
+cc_binary {
+    name: "android.hardware.thermal-service.t545",
+    relative_install_path: "hw",
+    vendor: true,
+    init_rc: ["android.hardware.thermal-service.t545.rc"],
+    vintf_fragments: ["android.hardware.thermal-service.t545.xml"],
+    cflags: [
+        "-Wall",
+        "-Wextra",
+        "-Werror",
+    ],
+    static_libs: [
+        "android.hardware.thermal-V3-ndk",
+    ],
+    shared_libs: [
+        "libbase",
+        "libbinder_ndk",
+        "liblog",
+    ],
+    srcs: [
+        "Thermal.cpp",
+        "service.cpp",
+    ],
+}

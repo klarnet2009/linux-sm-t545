@@ -1,0 +1,140 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<!-- Samsung Galaxy Tab Active Pro (SM-T545, SDM670, 10.1" 1200x1920 IPS LCD, 7600 mAh battery) -->
+<device name="Android">
+    <item name="ambient.on.display0">0</item>
+    <item name="screen.on.display0">140</item>
+    <item name="screen.full.display0">580</item>
+
+    <item name="bluetooth.active">85</item>
+    <item name="bluetooth.on">1.2</item>
+    <item name="bluetooth.controller.idle">0.6</item>
+    <item name="bluetooth.controller.rx">42</item>
+    <item name="bluetooth.controller.tx">55</item>
+    <item name="bluetooth.controller.voltage">3300</item>
+
+    <item name="wifi.on">0.8</item>
+    <item name="wifi.active">145</item>
+    <item name="wifi.scan">90</item>
+    <item name="wifi.controller.idle">1.2</item>
+    <item name="wifi.controller.rx">130</item>
+    <item name="wifi.controller.tx">210</item>
+    <array name="wifi.controller.tx_levels">
+        <value>140</value>
+        <value>175</value>
+        <value>210</value>
+    </array>
+    <item name="wifi.controller.voltage">3300</item>
+    <array name="wifi.batchedscan">
+        <value>.0002</value>
+        <value>.002</value>
+        <value>.02</value>
+        <value>.2</value>
+        <value>2</value>
+    </array>
+
+    <item name="audio">35</item>
+    <item name="video">55</item>
+    <item name="camera.flashlight">160</item>
+    <item name="camera.avg">450</item>
+    <item name="gps.on">45</item>
+    <array name="gps.signalqualitybased">
+        <value>45</value>
+        <value>25</value>
+    </array>
+    <item name="gps.voltage">3850</item>
+
+    <item name="radio.active">180</item>
+    <item name="radio.scanning">65</item>
+    <array name="radio.on">
+        <value>3.5</value>
+        <value>2.0</value>
+    </array>
+    <modem>
+        <sleep>2</sleep>
+        <idle>8</idle>
+        <active rat="DEFAULT">
+            <receive>110</receive>
+            <transmit level="0">120</transmit>
+            <transmit level="1">160</transmit>
+            <transmit level="2">220</transmit>
+            <transmit level="3">310</transmit>
+            <transmit level="4">420</transmit>
+        </active>
+    </modem>
+    <item name="modem.controller.voltage">3850</item>
+
+    <!-- SDM670: 6x Kryo 360 Silver (Cortex-A55) + 2x Kryo 360 Gold (Cortex-A75) -->
+    <item name="cpu.suspend">4.5</item>
+    <item name="cpu.idle">1.2</item>
+    <item name="cpu.active">8.0</item>
+
+    <array name="cpu.clusters.cores">
+        <value>6</value>
+        <value>2</value>
+    </array>
+
+    <array name="cpu.cluster_power.cluster0">
+        <value>18</value>
+    </array>
+    <array name="cpu.cluster_power.cluster1">
+        <value>38</value>
+    </array>
+
+    <!-- policy0: /sys/devices/system/cpu/cpufreq/policy0/scaling_available_frequencies -->
+    <array name="cpu.speeds.cluster0">
+        <value>300000</value>
+        <value>576000</value>
+        <value>748800</value>
+        <value>998400</value>
+        <value>1209600</value>
+        <value>1324800</value>
+        <value>1516800</value>
+        <value>1612800</value>
+        <value>1708800</value>
+    </array>
+    <array name="cpu.active.cluster0">
+        <value>14</value>
+        <value>21</value>
+        <value>26</value>
+        <value>36</value>
+        <value>46</value>
+        <value>54</value>
+        <value>68</value>
+        <value>78</value>
+        <value>90</value>
+    </array>
+
+    <!-- policy6: /sys/devices/system/cpu/cpufreq/policy6/scaling_available_frequencies -->
+    <array name="cpu.speeds.cluster1">
+        <value>300000</value>
+        <value>652800</value>
+        <value>825600</value>
+        <value>979200</value>
+        <value>1132800</value>
+        <value>1363200</value>
+        <value>1536000</value>
+        <value>1747200</value>
+        <value>1843200</value>
+        <value>1996800</value>
+    </array>
+    <array name="cpu.active.cluster1">
+        <value>32</value>
+        <value>55</value>
+        <value>70</value>
+        <value>86</value>
+        <value>108</value>
+        <value>142</value>
+        <value>178</value>
+        <value>225</value>
+        <value>265</value>
+        <value>330</value>
+    </array>
+
+    <array name="memory.bandwidths">
+        <value>22.7</value>
+    </array>
+
+    <!-- SM-T545 nominal battery capacity: 7600 mAh -->
+    <item name="battery.capacity">7600</item>
+</device>

@@ -31,3 +31,17 @@ type proc_printk, proc_type, fs_type;
 
 # /dev/qcom_rmtfs_mem1: the modem's EFS shared memory (t545-rmtfs)
 type t545_rmtfs_device, dev_type;
+
+# /dev/goodix_fp: Goodix GW32J1 fingerprint GPIO/Netlink char device (t545-goodix-fp.ko)
+type goodix_fp_device, dev_type;
+# /sys/class/fingerprint/fingerprint/* (type_check, name, vendor, adm)
+type sysfs_fingerprint, sysfs_type, fs_type;
+# /sys/class/usb_role/a600000.dwc3-role-switch/role (t545-usb-recover)
+type sysfs_usb_role, sysfs_type, fs_type;
+
+# Adreno 615 devfreq (/sys/class/devfreq/5000000.gpu) for Power HAL and vendor_init
+type sysfs_devfreq_gpu, sysfs_type, fs_type;
+# /proc/sys/vm/swappiness (vendor_init ZRAM tuning)
+type proc_swappiness, proc_type, fs_type;
+# DWC3 + USB2 PHY runtime PM power/control (t545-usb-recover)
+type sysfs_usb_rpm, sysfs_type, fs_type;

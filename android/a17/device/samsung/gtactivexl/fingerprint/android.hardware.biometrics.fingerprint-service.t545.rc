@@ -1,0 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+service vendor.fingerprint-t545 /vendor/bin/hw/android.hardware.biometrics.fingerprint-service.t545
+    class late_start
+    user system
+    group system input uhid
+    shutdown critical

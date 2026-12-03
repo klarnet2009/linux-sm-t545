@@ -1,0 +1,5 @@
+# SPDX-License-Identifier: Apache-2.0
+service vendor.gatekeeper-t545 /vendor/bin/hw/android.hardware.gatekeeper-service.t545
+    class early_hal
+    user system
+    group system

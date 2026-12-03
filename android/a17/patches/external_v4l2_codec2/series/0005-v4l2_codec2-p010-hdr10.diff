@@ -1,0 +1,127 @@
+--- a/v4l2/V4L2Decoder.cpp	2026-12-01 00:41:09.516132714 +0200
++++ b/v4l2/V4L2Decoder.cpp	2026-12-02 00:43:49.810149517 +0200
+@@ -1012,8 +1012,7 @@
+ }
+ 
+ bool V4L2Decoder::setupOutputFormat(const ui::Size& size, const uint32_t requestedpixfmt) {
+-    // T545: gralloc (minigbm msm) has no P010, so take NV12 from Venus for 10-bit streams too.
+-    if (requestedpixfmt != 0 && requestedpixfmt != V4L2_PIX_FMT_P010) {
++    if (requestedpixfmt != 0) {
+         if (std::find(kSupportedOutputFourccs.begin(), kSupportedOutputFourccs.end(),
+                       requestedpixfmt) != kSupportedOutputFourccs.end()) {
+             if (mOutputQueue->setFormat(requestedpixfmt, size, 0) != std::nullopt) {
+@@ -1032,7 +1031,6 @@
+             continue;
+         }
+ 
+-        if (pixfmt == V4L2_PIX_FMT_P010) continue;
+         if (mOutputQueue->setFormat(pixfmt, size, 0) != std::nullopt) {
+             return true;
+         }
+--- a/v4l2/V4L2Device.cpp	2026-11-29 16:25:08.105943408 +0200
++++ b/v4l2/V4L2Device.cpp	2026-12-02 00:43:49.818149563 +0200
+@@ -1767,6 +1767,7 @@
+                   "use default values, Main");
+             profiles = {
+                     C2Config::PROFILE_HEVC_MAIN,
++                    C2Config::PROFILE_HEVC_MAIN_10,
+             };
+         }
+         break;
+--- a/components/include/v4l2_codec2/components/DecodeInterface.h	2026-11-05 00:42:58.717785523 +0200
++++ b/components/include/v4l2_codec2/components/DecodeInterface.h	2026-12-02 00:43:49.826149610 +0200
+@@ -53,6 +53,9 @@
+                                         const C2P<C2StreamColorAspectsTuning::output>& def,
+                                         const C2P<C2StreamColorAspectsInfo::input>& coded);
+ 
++    static C2R HdrStaticInfoSetter(bool mayBlock,
++                                   C2P<C2StreamHdrStaticInfo::output>& me);
++
+     // The kind of the component; should be C2Component::KIND_DECODER.
+     std::shared_ptr<C2ComponentKindSetting> mKind;
+     // The input format kind; should be C2FormatCompressed.
+@@ -99,6 +102,8 @@
+     // former has higher priority. This parameter is used for component to provide color aspects
+     // as C2Info in decoded output buffers.
+     std::shared_ptr<C2StreamColorAspectsInfo::output> mColorAspects;
++    // HDR10 static metadata (SMPTE-2086 / CTA-861.3) passed through to SurfaceFlinger.
++    std::shared_ptr<C2StreamHdrStaticInfo::output> mHdrStaticInfo;
+ 
+     c2_status_t mInitStatus;
+     std::optional<VideoCodec> mVideoCodec;
+--- a/components/DecodeInterface.cpp	2026-11-29 19:22:00.951952893 +0200
++++ b/components/DecodeInterface.cpp	2026-12-02 00:43:49.830149631 +0200
+@@ -125,9 +125,11 @@
+ 
+     std::vector<uint32_t> profiles;
+     for (const auto& supportedProfile : caps.supportedProfiles) {
+-        // T545: only 8-bit 4:2:0 output exists here (no P010 in gralloc), so do not advertise
+-        // the other VP9 profiles; the software decoder covers them.
+-        if (*mVideoCodec == VideoCodec::VP9 && supportedProfile.profile != C2Config::PROFILE_VP9_0)
++        // T545: Venus supports 4:2:0 VP9 (Profile 0 8-bit NV12 and Profile 2 10-bit P010),
++        // not 4:2:2/4:4:4 (Profile 1/3); keep software decoder for Profile 1/3.
++        if (*mVideoCodec == VideoCodec::VP9 &&
++            supportedProfile.profile != C2Config::PROFILE_VP9_0 &&
++            supportedProfile.profile != C2Config::PROFILE_VP9_2)
+             continue;
+         if (isValidProfileForCodec(mVideoCodec.value(), supportedProfile.profile)) {
+             profiles.push_back(static_cast<uint32_t>(supportedProfile.profile));
+@@ -154,10 +156,10 @@
+             profiles = {C2Config::PROFILE_VP8_0};
+             break;
+         case VideoCodec::VP9:
+-            profiles = {C2Config::PROFILE_VP9_0};
++            profiles = {C2Config::PROFILE_VP9_0, C2Config::PROFILE_VP9_2};
+             break;
+         case VideoCodec::HEVC:
+-            profiles = {C2Config::PROFILE_HEVC_MAIN};
++            profiles = {C2Config::PROFILE_HEVC_MAIN, C2Config::PROFILE_HEVC_MAIN_10};
+             break;
+         case VideoCodec::AV1:
+             profiles = {C2Config::PROFILE_AV1_0};
+@@ -411,9 +413,9 @@
+                     .withSetter(DefaultColorAspectsSetter)
+                     .build());
+ 
+-    // At this moment v4l2_codec2 support decoding this information only for
+-    // unprotected H264 and both protected and unprotected HEVC.
+-    if ((mVideoCodec == VideoCodec::H264 && !secureMode) || mVideoCodec == VideoCodec::HEVC) {
++    // Expose merged output color aspects for H264, HEVC, and VP9 (required for HDR10/HLG).
++    if ((mVideoCodec == VideoCodec::H264 && !secureMode) || mVideoCodec == VideoCodec::HEVC ||
++        mVideoCodec == VideoCodec::VP9) {
+         addParameter(DefineParam(mColorAspects, C2_PARAMKEY_COLOR_ASPECTS)
+                              .withDefault(new C2StreamColorAspectsInfo::output(
+                                      0u, C2Color::RANGE_UNSPECIFIED, C2Color::PRIMARIES_UNSPECIFIED,
+@@ -434,6 +436,32 @@
+                                          mCodedColorAspects)
+                              .build());
+     }
++
++    if (mVideoCodec == VideoCodec::HEVC || mVideoCodec == VideoCodec::VP9) {
++        C2HdrStaticMetadataStruct defaultStaticInfo{};
++        addParameter(DefineParam(mHdrStaticInfo, C2_PARAMKEY_HDR_STATIC_INFO)
++                             .withDefault(new C2StreamHdrStaticInfo::output(0u, defaultStaticInfo))
++                             .withFields({C2F(mHdrStaticInfo, mastering.red.x).inRange(0, 1),
++                                          C2F(mHdrStaticInfo, mastering.red.y).inRange(0, 1),
++                                          C2F(mHdrStaticInfo, mastering.green.x).inRange(0, 1),
++                                          C2F(mHdrStaticInfo, mastering.green.y).inRange(0, 1),
++                                          C2F(mHdrStaticInfo, mastering.blue.x).inRange(0, 1),
++                                          C2F(mHdrStaticInfo, mastering.blue.y).inRange(0, 1),
++                                          C2F(mHdrStaticInfo, mastering.white.x).inRange(0, 1),
++                                          C2F(mHdrStaticInfo, mastering.white.y).inRange(0, 1),
++                                          C2F(mHdrStaticInfo, mastering.maxLuminance).inRange(0, 65535),
++                                          C2F(mHdrStaticInfo, mastering.minLuminance).inRange(0, 6.5535),
++                                          C2F(mHdrStaticInfo, maxCll).inRange(0, 0xFFFF),
++                                          C2F(mHdrStaticInfo, maxFall).inRange(0, 0xFFFF)})
++                             .withSetter(HdrStaticInfoSetter)
++                             .build());
++    }
++}
++
++// static
++C2R DecodeInterface::HdrStaticInfoSetter(bool /*mayBlock*/,
++                                         C2P<C2StreamHdrStaticInfo::output>& /*me*/) {
++    return C2R::Ok();
+ }
+ 
+ size_t DecodeInterface::getInputBufferSize() const {

@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<resources>
+    <!-- Lock icon padding in raw px (DefaultDeviceEntrySection sizes container from DENSITY_DEVICE_STABLE:
+         2 * (240/160 * 36) = 108px; AOSP default 48px leaves only 12px. 26px leaves 56x56px = 37.3dp). -->
+    <dimen name="lock_icon_padding">26px</dimen>
+</resources>

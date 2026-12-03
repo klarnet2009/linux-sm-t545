@@ -3,3 +3,7 @@
 vendor_public_prop(vendor_gpu_prop)
 # t545-setup.sh -> init.qcom.rc triggers (proposed: vendor.t545.sensors_restart=1 restarts the multihal)
 vendor_internal_prop(vendor_t545_prop)
+# Lineage AIDL fingerprint HAL config (persist.vendor.fingerprint.*)
+vendor_internal_prop(vendor_fingerprint_prop)
+# Radio HAL -> Audio HAL CSFB voice call state coordination (vendor.t545.voice.*)
+vendor_internal_prop(vendor_t545_voice_prop)

@@ -1,0 +1,17 @@
+# SPDX-License-Identifier: Apache-2.0
+# Lineage libperfmgr Power HAL: GPU devfreq boost + ADPF per-thread uclamp
+
+typeattribute hal_power_default mlstrustedsubject;
+
+# Adreno 615 devfreq (min_freq / max_freq)
+allow hal_power_default sysfs_devfreq_gpu:dir r_dir_perms;
+allow hal_power_default sysfs_devfreq_gpu:file rw_file_perms;
+allow hal_power_default sysfs_devfreq_gpu:lnk_file r_file_perms;
+
+# ADPF per-thread uclamp via sched_setattr
+allow hal_power_default self:capability sys_nice;
+allow hal_power_default appdomain:process { getsched setsched };
+allow hal_power_default surfaceflinger:process { getsched setsched };
+allow hal_power_default hal_graphics_composer_default:process { getsched setsched };
+allow hal_power_default system_server:process { getsched setsched };
+allow hal_power_default proc_stat:file r_file_perms;

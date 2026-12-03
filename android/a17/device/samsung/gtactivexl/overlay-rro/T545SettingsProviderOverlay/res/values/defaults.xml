@@ -1,7 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 <resources>
-    <!-- Auto-rotate on for a fresh /data (default off: the screen did not follow the accelerometer). Was a "settings put" in the
-         vendor setup script, which a vendor SELinux domain may not run. -->
-    <bool name="def_accelerometer_rotation">true</bool>
+    <!-- Auto-rotate off by default for a fresh /data: Android 17 floating rotation suggestion button rotates only on tap. -->
+    <bool name="def_accelerometer_rotation">false</bool>
 </resources>

@@ -1,0 +1,738 @@
+diff --git a/audio/aidl/default/Android.bp b/audio/aidl/default/Android.bp
+index f46c2ee..006e248 100644
+--- a/audio/aidl/default/Android.bp
++++ b/audio/aidl/default/Android.bp
+@@ -77,6 +77,7 @@ cc_library {
+         "deprecated/StreamSwitcher.cpp",
+         "primary/PrimaryMixer.cpp",
+         "primary/StreamPrimary.cpp",
++        "primary/VoiceCallController.cpp",
+         "r_submix/ModuleRemoteSubmix.cpp",
+         "r_submix/SubmixRoute.cpp",
+         "r_submix/StreamRemoteSubmix.cpp",
+diff --git a/audio/aidl/default/Module.cpp b/audio/aidl/default/Module.cpp
+index 6f37f0b..fe851f2 100644
+--- a/audio/aidl/default/Module.cpp
++++ b/audio/aidl/default/Module.cpp
+@@ -1179,28 +1179,37 @@ ndk::ScopedAStatus Module::setAudioPatch(const AudioPatch& in_requested, AudioPa
+             return ndk::ScopedAStatus::fromExceptionCode(EX_ILLEGAL_STATE);
+         }
+     }
+-    // Find the highest sample rate among mix port configs.
+-    std::map<int32_t, AudioPortConfig*> sampleRates;
+-    std::vector<AudioPortConfig*>& mixPortConfigs =
+-            sources[0]->ext.getTag() == AudioPortExt::mix ? sources : sinks;
+-    for (auto mix : mixPortConfigs) {
+-        sampleRates.emplace(mix->sampleRate.value().value, mix);
+-    }
++    const bool isDeviceToDevice =
++            sources[0]->ext.getTag() == AudioPortExt::device &&
++            sinks[0]->ext.getTag() == AudioPortExt::device;
+     *_aidl_return = in_requested;
+-    auto maxSampleRateIt = std::max_element(sampleRates.begin(), sampleRates.end());
+-    const int32_t latencyMs = getNominalLatencyMs(*(maxSampleRateIt->second));
+-    if (!calculateBufferSizeFrames(
+-                 maxSampleRateIt->second->format.value(), maxSampleRateIt->second->flags.value(),
+-                 latencyMs, maxSampleRateIt->first, &_aidl_return->minimumStreamBufferSizeFrames)
+-                 .isOk()) {
+-        if (patchesBackup.has_value()) {
+-            mPatches = std::move(*patchesBackup);
++    if (isDeviceToDevice) {
++        _aidl_return->minimumStreamBufferSizeFrames = 0;
++        _aidl_return->latenciesMs.assign(_aidl_return->sinkPortConfigIds.size(), 0);
++    } else {
++        // Find the highest sample rate among mix port configs.
++        std::map<int32_t, AudioPortConfig*> sampleRates;
++        std::vector<AudioPortConfig*>& mixPortConfigs =
++                sources[0]->ext.getTag() == AudioPortExt::mix ? sources : sinks;
++        for (auto mix : mixPortConfigs) {
++            sampleRates.emplace(mix->sampleRate.value().value, mix);
+         }
+-        return ndk::ScopedAStatus::fromExceptionCode(EX_ILLEGAL_STATE);
++        auto maxSampleRateIt = std::max_element(sampleRates.begin(), sampleRates.end());
++        const int32_t latencyMs = getNominalLatencyMs(*(maxSampleRateIt->second));
++        if (!calculateBufferSizeFrames(
++                     maxSampleRateIt->second->format.value(),
++                     maxSampleRateIt->second->flags.value(), latencyMs, maxSampleRateIt->first,
++                     &_aidl_return->minimumStreamBufferSizeFrames)
++                     .isOk()) {
++            if (patchesBackup.has_value()) {
++                mPatches = std::move(*patchesBackup);
++            }
++            return ndk::ScopedAStatus::fromExceptionCode(EX_ILLEGAL_STATE);
++        }
++        _aidl_return->latenciesMs.clear();
++        _aidl_return->latenciesMs.insert(_aidl_return->latenciesMs.end(),
++                                         _aidl_return->sinkPortConfigIds.size(), latencyMs);
+     }
+-    _aidl_return->latenciesMs.clear();
+-    _aidl_return->latenciesMs.insert(_aidl_return->latenciesMs.end(),
+-                                     _aidl_return->sinkPortConfigIds.size(), latencyMs);
+     AudioPatch oldPatch{};
+     if (existing == patches.end()) {
+         _aidl_return->id = getConfig().nextPatchId++;
+@@ -1221,6 +1230,9 @@ ndk::ScopedAStatus Module::setAudioPatch(const AudioPatch& in_requested, AudioPa
+         return status;
+     }
+ 
++    if (isDeviceToDevice) {
++        onDeviceToDevicePatchChanged(sources, sinks, true);
++    }
+     LOG(DEBUG) << __func__ << ": " << mType << ": " << (oldPatch.id == 0 ? "created" : "updated")
+                << " patch " << _aidl_return->toString();
+     return ndk::ScopedAStatus::ok();
+@@ -1467,6 +1479,17 @@ ndk::ScopedAStatus Module::resetAudioPatch(int32_t in_patchId) {
+             mPatches = std::move(patchesBackup);
+             return status;
+         }
++        auto& portConfigs = getConfig().portConfigs;
++        std::vector<int32_t> ignoredMissing;
++        auto d2dSources =
++                selectByIds<AudioPortConfig>(portConfigs, patchIt->sourcePortConfigIds, &ignoredMissing);
++        auto d2dSinks =
++                selectByIds<AudioPortConfig>(portConfigs, patchIt->sinkPortConfigIds, &ignoredMissing);
++        if (!d2dSources.empty() && !d2dSinks.empty() &&
++            d2dSources[0]->ext.getTag() == AudioPortExt::device &&
++            d2dSinks[0]->ext.getTag() == AudioPortExt::device) {
++            onDeviceToDevicePatchChanged(d2dSources, d2dSinks, false);
++        }
+         patches.erase(patchIt);
+         LOG(DEBUG) << __func__ << ": " << mType << ": erased patch " << in_patchId;
+         return ndk::ScopedAStatus::ok();
+@@ -1842,6 +1865,12 @@ ndk::ScopedAStatus Module::checkAudioPatchEndpointsMatch(
+     return ndk::ScopedAStatus::ok();
+ }
+ 
++void Module::onDeviceToDevicePatchChanged(
++        const std::vector<AudioPortConfig*>& sources __unused,
++        const std::vector<AudioPortConfig*>& sinks __unused, bool active __unused) {
++    LOG(VERBOSE) << __func__ << ": " << mType << ": do nothing and return";
++}
++
+ void Module::onExternalDeviceConnectionChanged(
+         const ::aidl::android::media::audio::common::AudioPort& audioPort __unused,
+         bool connected __unused) {
+diff --git a/audio/aidl/default/ModulePrimary.cpp b/audio/aidl/default/ModulePrimary.cpp
+index 9e4e9e7..f13a8f4 100644
+--- a/audio/aidl/default/ModulePrimary.cpp
++++ b/audio/aidl/default/ModulePrimary.cpp
+@@ -27,13 +27,17 @@
+ #include "core-impl/StreamPrimary.h"
+ #include "core-impl/StreamStub.h"
+ #include "core-impl/Telephony.h"
++#include "primary/VoiceCallController.h"
+ 
+ using aidl::android::hardware::audio::common::areAllBitPositionFlagsSet;
+ using aidl::android::hardware::audio::common::hasMmapFlag;
+ using aidl::android::hardware::audio::common::SinkMetadata;
+ using aidl::android::hardware::audio::common::SourceMetadata;
+ using aidl::android::hardware::audio::core::StreamDescriptor;
++using aidl::android::media::audio::common::AudioDeviceDescription;
++using aidl::android::media::audio::common::AudioDeviceType;
+ using aidl::android::media::audio::common::AudioInputFlags;
++using aidl::android::media::audio::common::AudioMode;
+ using aidl::android::media::audio::common::AudioIoFlags;
+ using aidl::android::media::audio::common::AudioOffloadInfo;
+ using aidl::android::media::audio::common::AudioOutputFlags;
+@@ -55,6 +59,67 @@ ndk::ScopedAStatus ModulePrimary::getTelephony(std::shared_ptr<ITelephony>* _aid
+     return ndk::ScopedAStatus::ok();
+ }
+ 
++ndk::ScopedAStatus ModulePrimary::setMicMute(bool in_mute) {
++    auto status = Module::setMicMute(in_mute);
++    if (status.isOk()) {
++        primary::VoiceCallController::getInstance().setMicMute(in_mute);
++    }
++    return status;
++}
++
++ndk::ScopedAStatus ModulePrimary::updateAudioMode(AudioMode in_mode) {
++    auto status = Module::updateAudioMode(in_mode);
++    if (status.isOk()) {
++        primary::VoiceCallController::getInstance().onAudioModeChanged(in_mode);
++    }
++    return status;
++}
++
++void ModulePrimary::onExternalDeviceConnectionChanged(const AudioPort& audioPort,
++                                                      bool connected) {
++    if (audioPort.ext.getTag() != AudioPortExt::Tag::device) return;
++    const auto& desc = audioPort.ext.get<AudioPortExt::Tag::device>().device.type;
++    if (desc.connection == AudioDeviceDescription::CONNECTION_ANALOG) {
++        if (desc.type == AudioDeviceType::OUT_HEADSET) {
++            primary::VoiceCallController::getInstance().onWiredJackStateChanged(connected, true);
++        } else if (desc.type == AudioDeviceType::OUT_HEADPHONE) {
++            primary::VoiceCallController::getInstance().onWiredJackStateChanged(connected, false);
++        }
++    }
++}
++
++void ModulePrimary::onDeviceToDevicePatchChanged(
++        const std::vector<AudioPortConfig*>& sources,
++        const std::vector<AudioPortConfig*>& sinks, bool active) {
++    if (!active) return;
++    bool fromTelephonyRx = false;
++    for (const auto* src : sources) {
++        if (src->ext.getTag() == AudioPortExt::Tag::device &&
++            src->ext.get<AudioPortExt::Tag::device>().device.type.type ==
++                    AudioDeviceType::IN_TELEPHONY_RX) {
++            fromTelephonyRx = true;
++            break;
++        }
++    }
++    if (!fromTelephonyRx) return;
++    for (const auto* sink : sinks) {
++        if (sink->ext.getTag() != AudioPortExt::Tag::device) continue;
++        const auto& desc = sink->ext.get<AudioPortExt::Tag::device>().device.type;
++        if (desc.type == AudioDeviceType::OUT_SPEAKER) {
++            primary::VoiceCallController::getInstance().onVoiceRouteChanged(
++                    primary::VoiceCallController::Route::SPEAKER);
++        } else if (desc.type == AudioDeviceType::OUT_HEADSET &&
++                   desc.connection == AudioDeviceDescription::CONNECTION_ANALOG) {
++            primary::VoiceCallController::getInstance().onVoiceRouteChanged(
++                    primary::VoiceCallController::Route::WIRED_HEADSET);
++        } else if (desc.type == AudioDeviceType::OUT_HEADPHONE &&
++                   desc.connection == AudioDeviceDescription::CONNECTION_ANALOG) {
++            primary::VoiceCallController::getInstance().onVoiceRouteChanged(
++                    primary::VoiceCallController::Route::WIRED_HEADPHONE);
++        }
++    }
++}
++
+ ndk::ScopedAStatus ModulePrimary::calculateBufferSizeFrames(
+         const ::aidl::android::media::audio::common::AudioFormatDescription& format,
+         const ::aidl::android::media::audio::common::AudioIoFlags& flags, int32_t latencyMs,
+diff --git a/audio/aidl/default/Telephony.cpp b/audio/aidl/default/Telephony.cpp
+index f13b326..03a3639 100644
+--- a/audio/aidl/default/Telephony.cpp
++++ b/audio/aidl/default/Telephony.cpp
+@@ -21,6 +21,7 @@
+ #include <Utils.h>
+ 
+ #include "core-impl/Telephony.h"
++#include "primary/VoiceCallController.h"
+ 
+ using aidl::android::hardware::audio::common::isValidAudioMode;
+ using aidl::android::media::audio::common::AudioMode;
+@@ -49,6 +50,7 @@ ndk::ScopedAStatus Telephony::switchAudioMode(AudioMode in_mode) {
+     if (std::find(mSupportedAudioModes.begin(), mSupportedAudioModes.end(), in_mode) !=
+         mSupportedAudioModes.end()) {
+         LOG(DEBUG) << __func__ << ": " << toString(in_mode);
++        primary::VoiceCallController::getInstance().onAudioModeChanged(in_mode);
+         return ndk::ScopedAStatus::ok();
+     }
+     LOG(ERROR) << __func__ << ": unsupported mode " << toString(in_mode);
+@@ -66,6 +68,8 @@ ndk::ScopedAStatus Telephony::setTelecomConfig(const TelecomConfig& in_config,
+     }
+     if (in_config.voiceVolume.has_value()) {
+         mTelecomConfig.voiceVolume = in_config.voiceVolume;
++        primary::VoiceCallController::getInstance().setVoiceVolume(
++                in_config.voiceVolume.value().value);
+     }
+     if (in_config.ttyMode != TelecomConfig::TtyMode::UNSPECIFIED) {
+         mTelecomConfig.ttyMode = in_config.ttyMode;
+diff --git a/audio/aidl/default/include/core-impl/Module.h b/audio/aidl/default/include/core-impl/Module.h
+index 485cba5..1cf9c41 100644
+--- a/audio/aidl/default/include/core-impl/Module.h
++++ b/audio/aidl/default/include/core-impl/Module.h
+@@ -201,6 +201,10 @@ class Module : public BnModule {
+     virtual ndk::ScopedAStatus checkAudioPatchEndpointsMatch(
+             const std::vector<::aidl::android::media::audio::common::AudioPortConfig*>& sources,
+             const std::vector<::aidl::android::media::audio::common::AudioPortConfig*>& sinks);
++    virtual void onDeviceToDevicePatchChanged(
++            const std::vector<::aidl::android::media::audio::common::AudioPortConfig*>& sources,
++            const std::vector<::aidl::android::media::audio::common::AudioPortConfig*>& sinks,
++            bool active);
+     virtual void onExternalDeviceConnectionChanged(
+             const ::aidl::android::media::audio::common::AudioPort& audioPort, bool connected);
+     virtual void onPrepareToDisconnectExternalDevice(
+diff --git a/audio/aidl/default/include/core-impl/ModulePrimary.h b/audio/aidl/default/include/core-impl/ModulePrimary.h
+index 0d2bf67..e29dca6 100644
+--- a/audio/aidl/default/include/core-impl/ModulePrimary.h
++++ b/audio/aidl/default/include/core-impl/ModulePrimary.h
+@@ -31,6 +31,16 @@ class ModulePrimary final : public Module {
+ 
+   protected:
+     ndk::ScopedAStatus getTelephony(std::shared_ptr<ITelephony>* _aidl_return) override;
++    ndk::ScopedAStatus setMicMute(bool in_mute) override;
++    ndk::ScopedAStatus updateAudioMode(
++            ::aidl::android::media::audio::common::AudioMode in_mode) override;
++    void onExternalDeviceConnectionChanged(
++            const ::aidl::android::media::audio::common::AudioPort& audioPort,
++            bool connected) override;
++    void onDeviceToDevicePatchChanged(
++            const std::vector<::aidl::android::media::audio::common::AudioPortConfig*>& sources,
++            const std::vector<::aidl::android::media::audio::common::AudioPortConfig*>& sinks,
++            bool active) override;
+ 
+     ndk::ScopedAStatus calculateBufferSizeFrames(
+             const ::aidl::android::media::audio::common::AudioFormatDescription& format,
+--- /dev/null
++++ b/audio/aidl/default/primary/VoiceCallController.h
+@@ -0,0 +1,85 @@
++/*
++ * Copyright (C) 2026 SM-T545 Mainline Project
++ *
++ * Licensed under the Apache License, Version 2.0 (the "License");
++ * you may not use this file except in compliance with the License.
++ * You may obtain a copy of the License at
++ *
++ *      http://www.apache.org/licenses/LICENSE-2.0
++ *
++ * Unless required by applicable law or agreed to in writing, software
++ * distributed under the License is distributed on an "AS IS" BASIS,
++ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++ * See the License for the specific language governing permissions and
++ * limitations under the License.
++ */
++
++#pragma once
++
++#include <aidl/android/media/audio/common/AudioMode.h>
++
++#include <mutex>
++
++struct mixer;
++struct pcm;
++
++namespace aidl::android::hardware::audio::core::primary {
++
++// Controls SM-T545 (SDM670) cellular voice audio via mainline q6voice (VOICEMMODE1
++// on ALSA card 0 device 5) and hardware mixer controls (dual CS35L41 speakers on
++// SEC_MI2S_RX, PM660L 3.5mm headset on INT0_MI2S_RX, PM660L ADC1/ADC2 on INT3_MI2S_TX).
++class VoiceCallController {
++  public:
++    enum class Route {
++        SPEAKER = 0,
++        WIRED_HEADSET = 1,
++        WIRED_HEADPHONE = 2,
++    };
++
++    static constexpr unsigned int kVoiceAlsaCard = 0;
++    static constexpr unsigned int kVoiceAlsaDevice = 5;  // pcmC0D5 (VoiceMMode1)
++
++    static VoiceCallController& getInstance();
++
++    void onAudioModeChanged(::aidl::android::media::audio::common::AudioMode mode);
++    void onVoiceRouteChanged(Route route);
++    void onWiredJackStateChanged(bool connected, bool hasMic);
++    void setVoiceVolume(float volume);
++    void setMicMute(bool muted);
++
++  private:
++    VoiceCallController() = default;
++    ~VoiceCallController();
++
++    VoiceCallController(const VoiceCallController&) = delete;
++    VoiceCallController& operator=(const VoiceCallController&) = delete;
++
++    bool ensureMixerLocked();
++    void setMixerIntLocked(const char* name, int value);
++    void setMixerEnumLocked(const char* name, const char* value);
++    void applyRouteMixersLocked(Route route);
++    void clearVoiceMixersLocked();
++    void applyVoiceVolumeLocked();
++    void applyMicMuteLocked();
++    bool startVoicePcmLocked();
++    void stopVoicePcmLocked();
++    Route effectiveRouteLocked() const;
++
++    std::mutex mLock;
++    struct mixer* mMixer = nullptr;
++    struct pcm* mVoiceOut = nullptr;
++    struct pcm* mVoiceIn = nullptr;
++
++    ::aidl::android::media::audio::common::AudioMode mMode =
++            ::aidl::android::media::audio::common::AudioMode::NORMAL;
++    bool mVoiceActive = false;
++    Route mRequestedRoute = Route::SPEAKER;
++    bool mHasExplicitRoute = false;
++    bool mWiredConnected = false;
++    bool mWiredHasMic = false;
++    Route mActiveRoute = Route::SPEAKER;
++    float mVoiceVolume = 1.0f;
++    bool mMicMute = false;
++};
++
++}  // namespace aidl::android::hardware::audio::core::primary
+--- /dev/null
++++ b/audio/aidl/default/primary/VoiceCallController.cpp
+@@ -0,0 +1,378 @@
++/*
++ * Copyright (C) 2026 SM-T545 Mainline Project
++ *
++ * Licensed under the Apache License, Version 2.0 (the "License");
++ * you may not use this file except in compliance with the License.
++ * You may obtain a copy of the License at
++ *
++ *      http://www.apache.org/licenses/LICENSE-2.0
++ *
++ * Unless required by applicable law or agreed to in writing, software
++ * distributed under the License is distributed on an "AS IS" BASIS,
++ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++ * See the License for the specific language governing permissions and
++ * limitations under the License.
++ */
++
++#define LOG_TAG "AHAL_T545Voice"
++
++#include "VoiceCallController.h"
++
++#include <Log.h>
++#include <tinyalsa/mixer.h>
++#include <tinyalsa/pcm.h>
++
++#include <algorithm>
++#include <cmath>
++
++using ::aidl::android::media::audio::common::AudioMode;
++
++namespace aidl::android::hardware::audio::core::primary {
++
++namespace {
++
++// Verified live SM-T545 ALSA kcontrol ranges (tinymix on kernel #73):
++//   SpkL/SpkR Digital PCM Volume: 0..913 (817 = 0 dB stock nominal, 0.125 dB/step)
++//   SpkL/SpkR Analog PCM Volume:  0..20  (14 = t545-setup.sh nominal)
++//   Digital RX1/RX2 Digital Vol:  0..124 (84 = 0 dB, 1 dB/step)
++//   Digital TX1 Digital Volume:   0..124 (84 = 0 dB, 102 = +18 dB speaker mic)
++constexpr int kSpkDigVolNominal = 817;
++constexpr int kSpkDigVolMinAudible = 497;  // -40 dB (320 * 0.125 dB)
++constexpr int kSpkAnalogVolNominal = 14;
++constexpr int kHphDigVolNominal = 84;
++constexpr int kHphDigVolMinAudible = 44;  // -40 dB
++constexpr int kMicTxVolSpeaker = 102;
++constexpr int kMicTxVolHeadset = 96;
++
++int volumeToSpkDigital(float v) {
++    v = std::clamp(v, 0.0f, 1.0f);
++    if (v < 0.01f) {
++        return 0;
++    }
++    // Logarithmic curve: 20*log10(v) clamped to [-40, 0] dB -> [497, 817]
++    const float db = std::clamp(20.0f * std::log10(v), -40.0f, 0.0f);
++    const int val = kSpkDigVolNominal + static_cast<int>(std::lround(db / 0.125f));
++    return std::clamp(val, kSpkDigVolMinAudible, kSpkDigVolNominal);
++}
++
++int volumeToHphDigital(float v) {
++    v = std::clamp(v, 0.0f, 1.0f);
++    if (v < 0.01f) {
++        return 0;
++    }
++    const float db = std::clamp(20.0f * std::log10(v), -40.0f, 0.0f);
++    const int val = kHphDigVolNominal + static_cast<int>(std::lround(db));
++    return std::clamp(val, kHphDigVolMinAudible, kHphDigVolNominal);
++}
++
++const char* routeName(VoiceCallController::Route r) {
++    switch (r) {
++        case VoiceCallController::Route::SPEAKER:
++            return "SPEAKER";
++        case VoiceCallController::Route::WIRED_HEADSET:
++            return "WIRED_HEADSET";
++        case VoiceCallController::Route::WIRED_HEADPHONE:
++            return "WIRED_HEADPHONE";
++    }
++    return "UNKNOWN";
++}
++
++}  // namespace
++
++VoiceCallController& VoiceCallController::getInstance() {
++    static VoiceCallController gInstance;
++    return gInstance;
++}
++
++VoiceCallController::~VoiceCallController() {
++    std::lock_guard<std::mutex> lock(mLock);
++    stopVoicePcmLocked();
++    if (mMixer != nullptr) {
++        mixer_close(mMixer);
++        mMixer = nullptr;
++    }
++}
++
++bool VoiceCallController::ensureMixerLocked() {
++    if (mMixer != nullptr) {
++        return true;
++    }
++    mMixer = mixer_open(kVoiceAlsaCard);
++    if (mMixer == nullptr) {
++        LOG(ERROR) << __func__ << ": failed to open ALSA mixer card " << kVoiceAlsaCard;
++        return false;
++    }
++    return true;
++}
++
++void VoiceCallController::setMixerIntLocked(const char* name, int value) {
++    if (!ensureMixerLocked()) return;
++    struct mixer_ctl* ctl = mixer_get_ctl_by_name(mMixer, name);
++    if (ctl == nullptr) {
++        LOG(WARNING) << __func__ << ": mixer control not found: " << name;
++        return;
++    }
++    if (mixer_ctl_set_value(ctl, 0, value) != 0) {
++        LOG(WARNING) << __func__ << ": failed setting '" << name << "'=" << value;
++    }
++}
++
++void VoiceCallController::setMixerEnumLocked(const char* name, const char* value) {
++    if (!ensureMixerLocked()) return;
++    struct mixer_ctl* ctl = mixer_get_ctl_by_name(mMixer, name);
++    if (ctl == nullptr) {
++        LOG(WARNING) << __func__ << ": mixer enum not found: " << name;
++        return;
++    }
++    if (mixer_ctl_set_enum_by_string(ctl, value) != 0) {
++        LOG(WARNING) << __func__ << ": failed setting '" << name << "'='" << value << "'";
++    }
++}
++
++VoiceCallController::Route VoiceCallController::effectiveRouteLocked() const {
++    if (mHasExplicitRoute) {
++        return mRequestedRoute;
++    }
++    if (mWiredConnected) {
++        return mWiredHasMic ? Route::WIRED_HEADSET : Route::WIRED_HEADPHONE;
++    }
++    return Route::SPEAKER;
++}
++
++void VoiceCallController::applyRouteMixersLocked(Route route) {
++    if (!ensureMixerLocked()) return;
++
++    // 1. q6voice DAPM RX/TX switches
++    if (route == Route::SPEAKER) {
++        setMixerIntLocked("INT0_MI2S_RX Voice Mixer VoiceMMode1", 0);
++        setMixerIntLocked("SEC_MI2S_RX Voice Mixer VoiceMMode1", 1);
++    } else {
++        setMixerIntLocked("SEC_MI2S_RX Voice Mixer VoiceMMode1", 0);
++        setMixerIntLocked("INT0_MI2S_RX Voice Mixer VoiceMMode1", 1);
++    }
++    setMixerIntLocked("VoiceMMode1 Capture Mixer INT3_MI2S_TX", 1);
++
++    // 2. Output hardware path (CS35L41 stereo speakers vs PM660L 3.5mm HPHL/HPHR)
++    if (route == Route::SPEAKER) {
++        setMixerIntLocked("Headphone Jack Switch", 0);
++        setMixerIntLocked("SpkL Analog PCM Volume", kSpkAnalogVolNominal);
++        setMixerIntLocked("SpkR Analog PCM Volume", kSpkAnalogVolNominal);
++    } else {
++        setMixerEnumLocked("Digital RX1 MIX1 INP1", "RX1");
++        setMixerEnumLocked("Digital RX2 MIX1 INP1", "RX2");
++        setMixerEnumLocked("Analog HPHL", "Switch");
++        setMixerEnumLocked("Analog HPHR", "Switch");
++        setMixerIntLocked("Headphone Jack Switch", 1);
++        setMixerIntLocked("Digital RX1 Mute Switch", 0);
++        setMixerIntLocked("Digital RX2 Mute Switch", 0);
++    }
++
++    // 3. Input hardware path (AMIC2 wired headset mic vs AMIC1 built-in main mic)
++    if (route == Route::WIRED_HEADSET) {
++        setMixerIntLocked("Headset Mic Switch", 1);
++        setMixerEnumLocked("Analog ADC2 MUX", "INP2");
++        setMixerIntLocked("Analog ADC2 Volume", 4);
++        setMixerEnumLocked("Digital DEC1 MUX", "ADC2");
++    } else {
++        setMixerIntLocked("Headset Mic Switch", 0);
++        setMixerEnumLocked("Analog ADC2 MUX", "ZERO");
++        setMixerIntLocked("Analog ADC1 Volume", 4);
++        setMixerEnumLocked("Digital DEC1 MUX", "ADC1");
++    }
++
++    mActiveRoute = route;
++    applyVoiceVolumeLocked();
++    applyMicMuteLocked();
++}
++
++void VoiceCallController::clearVoiceMixersLocked() {
++    if (!ensureMixerLocked()) return;
++
++    setMixerIntLocked("SEC_MI2S_RX Voice Mixer VoiceMMode1", 0);
++    setMixerIntLocked("INT0_MI2S_RX Voice Mixer VoiceMMode1", 0);
++    setMixerIntLocked("VoiceMMode1 Capture Mixer INT3_MI2S_TX", 0);
++
++    // Restore nominal hardware levels for normal media/capture use
++    setMixerIntLocked("SpkL Analog PCM Volume", kSpkAnalogVolNominal);
++    setMixerIntLocked("SpkR Analog PCM Volume", kSpkAnalogVolNominal);
++    setMixerIntLocked("SpkL Digital PCM Volume", kSpkDigVolNominal);
++    setMixerIntLocked("SpkR Digital PCM Volume", kSpkDigVolNominal);
++    setMixerIntLocked("Digital RX1 Digital Volume", kHphDigVolNominal);
++    setMixerIntLocked("Digital RX2 Digital Volume", kHphDigVolNominal);
++    setMixerIntLocked("Digital RX1 Mute Switch", 0);
++    setMixerIntLocked("Digital RX2 Mute Switch", 0);
++
++    // Restore built-in main mic (matching t545-setup.sh adsp)
++    setMixerIntLocked("Headset Mic Switch", 0);
++    setMixerEnumLocked("Analog ADC2 MUX", "ZERO");
++    setMixerEnumLocked("Digital DEC1 MUX", "ADC1");
++    setMixerIntLocked("Analog ADC1 Volume", 4);
++    setMixerIntLocked("Digital TX1 Digital Volume", kMicTxVolSpeaker);
++}
++
++void VoiceCallController::applyVoiceVolumeLocked() {
++    if (!mVoiceActive || !ensureMixerLocked()) return;
++    if (mActiveRoute == Route::SPEAKER) {
++        const int spkVol = volumeToSpkDigital(mVoiceVolume);
++        setMixerIntLocked("SpkL Digital PCM Volume", spkVol);
++        setMixerIntLocked("SpkR Digital PCM Volume", spkVol);
++    } else {
++        const bool muteRx = mVoiceVolume < 0.01f;
++        const int hphVol = volumeToHphDigital(mVoiceVolume);
++        setMixerIntLocked("Digital RX1 Digital Volume", hphVol);
++        setMixerIntLocked("Digital RX2 Digital Volume", hphVol);
++        setMixerIntLocked("Digital RX1 Mute Switch", muteRx ? 1 : 0);
++        setMixerIntLocked("Digital RX2 Mute Switch", muteRx ? 1 : 0);
++    }
++}
++
++void VoiceCallController::applyMicMuteLocked() {
++    if (!mVoiceActive || !ensureMixerLocked()) return;
++    if (mMicMute) {
++        setMixerIntLocked("Digital TX1 Digital Volume", 0);
++    } else {
++        const int gain = (mActiveRoute == Route::WIRED_HEADSET) ? kMicTxVolHeadset
++                                                                : kMicTxVolSpeaker;
++        setMixerIntLocked("Digital TX1 Digital Volume", gain);
++    }
++}
++
++bool VoiceCallController::startVoicePcmLocked() {
++    if (mVoiceOut != nullptr && mVoiceIn != nullptr) {
++        return true;
++    }
++    stopVoicePcmLocked();
++
++    // Matches q6voice_dai_hardware constraints: 8 kHz mono S16_LE, period_bytes_min = 2048.
++    // Opening BOTH PCM_OUT and PCM_IN is mandatory: q6voice_start() only triggers ADSP
++    // MVM/CVP startup when started == 3 (both playback and capture substreams open).
++    struct pcm_config cfg{};
++    cfg.channels = 1;
++    cfg.rate = 8000;
++    cfg.format = PCM_FORMAT_S16_LE;
++    cfg.period_size = 1024;
++    cfg.period_count = 2;
++
++    mVoiceOut = pcm_open(kVoiceAlsaCard, kVoiceAlsaDevice, PCM_OUT, &cfg);
++    if (mVoiceOut == nullptr || !pcm_is_ready(mVoiceOut)) {
++        LOG(ERROR) << __func__ << ": pcm_open(C" << kVoiceAlsaCard << "D" << kVoiceAlsaDevice
++                   << "p) failed: " << (mVoiceOut ? pcm_get_error(mVoiceOut) : "null");
++        stopVoicePcmLocked();
++        return false;
++    }
++
++    mVoiceIn = pcm_open(kVoiceAlsaCard, kVoiceAlsaDevice, PCM_IN, &cfg);
++    if (mVoiceIn == nullptr || !pcm_is_ready(mVoiceIn)) {
++        LOG(ERROR) << __func__ << ": pcm_open(C" << kVoiceAlsaCard << "D" << kVoiceAlsaDevice
++                   << "c) failed: " << (mVoiceIn ? pcm_get_error(mVoiceIn) : "null");
++        stopVoicePcmLocked();
++        return false;
++    }
++
++    if (pcm_prepare(mVoiceOut) != 0) {
++        LOG(WARNING) << __func__ << ": pcm_prepare(OUT) failed: " << pcm_get_error(mVoiceOut);
++    }
++    if (pcm_prepare(mVoiceIn) != 0) {
++        LOG(WARNING) << __func__ << ": pcm_prepare(IN) failed: " << pcm_get_error(mVoiceIn);
++    }
++
++    LOG(INFO) << __func__ << ": q6voice VoiceMMode1 (C" << kVoiceAlsaCard << "D"
++              << kVoiceAlsaDevice << ") active on route " << routeName(mActiveRoute);
++    return true;
++}
++
++void VoiceCallController::stopVoicePcmLocked() {
++    if (mVoiceIn != nullptr) {
++        pcm_close(mVoiceIn);
++        mVoiceIn = nullptr;
++    }
++    if (mVoiceOut != nullptr) {
++        pcm_close(mVoiceOut);
++        mVoiceOut = nullptr;
++    }
++}
++
++void VoiceCallController::onAudioModeChanged(AudioMode mode) {
++    std::lock_guard<std::mutex> lock(mLock);
++    const AudioMode prev = mMode;
++    mMode = mode;
++
++    if (mode == AudioMode::IN_CALL) {
++        const Route target = effectiveRouteLocked();
++        if (!mVoiceActive) {
++            LOG(INFO) << __func__ << ": entering IN_CALL (route=" << routeName(target) << ")";
++            applyRouteMixersLocked(target);
++            mVoiceActive = startVoicePcmLocked();
++            if (!mVoiceActive) {
++                clearVoiceMixersLocked();
++            } else {
++                applyVoiceVolumeLocked();
++                applyMicMuteLocked();
++            }
++        } else if (target != mActiveRoute) {
++            LOG(INFO) << __func__ << ": IN_CALL route change " << routeName(mActiveRoute) << " -> "
++                      << routeName(target);
++            stopVoicePcmLocked();
++            applyRouteMixersLocked(target);
++            mVoiceActive = startVoicePcmLocked();
++        }
++    } else if (mVoiceActive || prev == AudioMode::IN_CALL) {
++        LOG(INFO) << __func__ << ": leaving IN_CALL -> " << toString(mode);
++        stopVoicePcmLocked();
++        mVoiceActive = false;
++        mHasExplicitRoute = false;
++        clearVoiceMixersLocked();
++    }
++}
++
++void VoiceCallController::onVoiceRouteChanged(Route route) {
++    std::lock_guard<std::mutex> lock(mLock);
++    mRequestedRoute = route;
++    mHasExplicitRoute = true;
++
++    if (!mVoiceActive || route == mActiveRoute) {
++        return;
++    }
++    LOG(INFO) << __func__ << ": mid-call switch " << routeName(mActiveRoute) << " -> "
++              << routeName(route);
++    // q6voice does not implement in-place CVP reinit; close both PCM substreams so
++    // q6voice_stop destroys the old CVP, flip DAPM mixers, and reopen to re-attach MVM.
++    stopVoicePcmLocked();
++    applyRouteMixersLocked(route);
++    mVoiceActive = startVoicePcmLocked();
++    if (mVoiceActive) {
++        applyVoiceVolumeLocked();
++        applyMicMuteLocked();
++    }
++}
++
++void VoiceCallController::onWiredJackStateChanged(bool connected, bool hasMic) {
++    std::lock_guard<std::mutex> lock(mLock);
++    mWiredConnected = connected;
++    mWiredHasMic = connected && hasMic;
++
++    if (!mVoiceActive || mHasExplicitRoute) {
++        return;
++    }
++    const Route target = effectiveRouteLocked();
++    if (target != mActiveRoute) {
++        LOG(INFO) << __func__ << ": jack event route switch -> " << routeName(target);
++        stopVoicePcmLocked();
++        applyRouteMixersLocked(target);
++        mVoiceActive = startVoicePcmLocked();
++    }
++}
++
++void VoiceCallController::setVoiceVolume(float volume) {
++    std::lock_guard<std::mutex> lock(mLock);
++    mVoiceVolume = std::clamp(volume, 0.0f, 1.0f);
++    applyVoiceVolumeLocked();
++}
++
++void VoiceCallController::setMicMute(bool muted) {
++    std::lock_guard<std::mutex> lock(mLock);
++    mMicMute = muted;
++    applyMicMuteLocked();
++}
++
++}  // namespace aidl::android::hardware::audio::core::primary

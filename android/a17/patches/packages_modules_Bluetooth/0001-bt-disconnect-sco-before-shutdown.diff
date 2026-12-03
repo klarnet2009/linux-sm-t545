@@ -1,0 +1,275 @@
+diff --git a/android/app/jni/com_android_bluetooth_btservice_AdapterService.cpp b/android/app/jni/com_android_bluetooth_btservice_AdapterService.cpp
+index 05a2cc4..1fe7e84 100644
+--- a/android/app/jni/com_android_bluetooth_btservice_AdapterService.cpp
++++ b/android/app/jni/com_android_bluetooth_btservice_AdapterService.cpp
+@@ -1828,6 +1828,19 @@ static jboolean clearFilterAcceptListNative(JNIEnv* /* env */, jobject /* obj */
+   return (ret == BT_STATUS_SUCCESS) ? JNI_TRUE : JNI_FALSE;
+ }
+ 
++static jboolean disconnectAllScosNative(JNIEnv* /* env */, jobject /* obj */,
++                                        jint timeout_ms) {
++  log::verbose("timeout_ms={}", timeout_ms);
++
++  if (!sBluetoothInterface || !sBluetoothInterface->disconnect_all_scos) {
++    return JNI_FALSE;
++  }
++
++  int ret = sBluetoothInterface->disconnect_all_scos(
++      timeout_ms > 0 ? static_cast<uint32_t>(timeout_ms) : 0);
++  return (ret == BT_STATUS_SUCCESS) ? JNI_TRUE : JNI_FALSE;
++}
++
+ static jboolean disconnectAllAclsNative(JNIEnv* /* env */, jobject /* obj */) {
+   log::verbose("");
+ 
+@@ -1942,6 +1955,7 @@ static int register_com_android_bluetooth_btservice_AdapterService(JNIEnv* env)
+           {"clearEventFilterNative", "()Z", reinterpret_cast<void*>(clearEventFilterNative)},
+           {"clearFilterAcceptListNative", "()Z",
+            reinterpret_cast<void*>(clearFilterAcceptListNative)},
++          {"disconnectAllScosNative", "(I)Z", reinterpret_cast<void*>(disconnectAllScosNative)},
+           {"disconnectAllAclsNative", "()Z", reinterpret_cast<void*>(disconnectAllAclsNative)},
+           {"disconnectAclNative", "([BI)Z", reinterpret_cast<void*>(disconnectAclNative)},
+           {"allowWakeByHidNative", "()Z", reinterpret_cast<void*>(allowWakeByHidNative)},
+diff --git a/android/app/src/com/android/bluetooth/btservice/AdapterNativeInterface.java b/android/app/src/com/android/bluetooth/btservice/AdapterNativeInterface.java
+index ef9f7d4..19e5683 100644
+--- a/android/app/src/com/android/bluetooth/btservice/AdapterNativeInterface.java
++++ b/android/app/src/com/android/bluetooth/btservice/AdapterNativeInterface.java
+@@ -252,6 +252,10 @@ public class AdapterNativeInterface {
+         return clearFilterAcceptListNative();
+     }
+ 
++    boolean disconnectAllScos(int timeoutMs) {
++        return disconnectAllScosNative(timeoutMs);
++    }
++
+     boolean disconnectAllAcls() {
+         return disconnectAllAclsNative();
+     }
+@@ -389,6 +393,8 @@ public class AdapterNativeInterface {
+ 
+     private native boolean clearFilterAcceptListNative();
+ 
++    private native boolean disconnectAllScosNative(int timeoutMs);
++
+     private native boolean disconnectAllAclsNative();
+ 
+     private native boolean disconnectAclNative(byte[] address, int transport);
+diff --git a/android/app/src/com/android/bluetooth/btservice/AdapterService.java b/android/app/src/com/android/bluetooth/btservice/AdapterService.java
+index 242cd8f..772b501 100644
+--- a/android/app/src/com/android/bluetooth/btservice/AdapterService.java
++++ b/android/app/src/com/android/bluetooth/btservice/AdapterService.java
+@@ -1530,6 +1530,9 @@ public class AdapterService extends Service {
+     }
+ 
+     void stopProfileServices() {
++        // Drain active SCO links before sending shutdown HCI commands
++        // (0x0c1a/0x080d/0x0c52) to avoid wedging WCN3990 firmware.
++        mNativeInterface.disconnectAllScos(300);
+         // Make sure to stop classic background tasks now
+         mNativeInterface.cancelDiscovery();
+         setScanMode(SCAN_MODE_NONE, "StopProfileServices");
+diff --git a/system/btif/src/bluetooth.cc b/system/btif/src/bluetooth.cc
+index 52d5c1a..133f159 100644
+--- a/system/btif/src/bluetooth.cc
++++ b/system/btif/src/bluetooth.cc
+@@ -112,6 +112,7 @@
+ #include "osi/include/properties.h"
+ #include "osi/include/wakelock.h"
+ #include "stack/btm/btm_dev.h"
++#include "stack/btm/btm_sco.h"
+ #include "stack/btm/btm_sco_hfp_hal.h"
+ #include "stack/btm/btm_sec_utils.h"
+ #include "stack/connection_manager/connection_manager.h"
+@@ -783,6 +784,15 @@ static int clear_filter_accept_list() {
+   return BT_STATUS_SUCCESS;
+ }
+ 
++static int disconnect_all_scos(uint32_t timeout_ms) {
++  log::verbose("timeout_ms={}", timeout_ms);
++  if (!interface_ready()) {
++    return BT_STATUS_NOT_READY;
++  }
++  btm_sco_disconnect_all_and_wait(timeout_ms);
++  return BT_STATUS_SUCCESS;
++}
++
+ static int disconnect_all_acls() {
+   log::verbose("");
+   if (!interface_ready()) {
+@@ -1281,6 +1291,7 @@ EXPORT_SYMBOL bt_interface_t bluetoothInterface = {
+         .interop_database_add_remove_name = interop_database_add_remove_name,
+         .get_remote_pbap_pce_version = get_remote_pbap_pce_version,
+         .pbap_pse_dynamic_version_upgrade_is_enabled = pbap_pse_dynamic_version_upgrade_is_enabled,
++        .disconnect_all_scos = disconnect_all_scos,
+ };
+ 
+ // callback reporting helpers
+diff --git a/system/btif/src/stack_manager.cc b/system/btif/src/stack_manager.cc
+index c0bdd5e..bfb0160 100644
+--- a/system/btif/src/stack_manager.cc
++++ b/system/btif/src/stack_manager.cc
+@@ -43,6 +43,7 @@
+ #include "internal_include/bt_target.h"
+ #include "internal_include/stack_config.h"
+ #include "main/shim/shim.h"
++#include "stack/btm/btm_sco.h"
+ #include "stack/include/acl_api.h"
+ #include "stack/include/ais_api.h"
+ #include "stack/include/btm_client_interface.h"
+@@ -215,6 +216,8 @@ void stack_disable(ProfileStopCallback stopProfiles) {
+   log::info("Bringing down the stack");
+   log::assert_that(is_running, "assert failed: is_running");
+ 
++  btm_sco_disconnect_all_and_wait(300);
++
+   future_t* local_hack_future = future_new();
+   hack_future = local_hack_future;
+   is_running = false;
+diff --git a/system/include/hardware/bluetooth.h b/system/include/hardware/bluetooth.h
+index e095340..d13861e 100644
+--- a/system/include/hardware/bluetooth.h
++++ b/system/include/hardware/bluetooth.h
+@@ -1165,6 +1165,9 @@ typedef struct {
+ 
+   /** check if pbap pse dynamic version upgrade is enable */
+   bool (*pbap_pse_dynamic_version_upgrade_is_enabled)();
++
++  /** disconnect all active SCO links and wait up to timeout_ms for completion */
++  int (*disconnect_all_scos)(uint32_t timeout_ms);
+ } bt_interface_t;
+ 
+ #define BLUETOOTH_INTERFACE_STRING "bluetoothInterface"
+diff --git a/system/stack/btm/btm_sco.cc b/system/stack/btm/btm_sco.cc
+index d91d386..434255a 100644
+--- a/system/stack/btm/btm_sco.cc
++++ b/system/stack/btm/btm_sco.cc
+@@ -33,8 +33,12 @@
+ #include <bluetooth/types/address.h>
+ #include <com_android_bluetooth_flags.h>
+ 
++#include <chrono>
++#include <condition_variable>
+ #include <cstdint>
+ #include <cstring>
++#include <memory>
++#include <mutex>
+ #include <string>
+ #include <vector>
+ 
+@@ -1211,6 +1215,20 @@ void BTM_RemoveScoByBdaddr(const RawAddress& bda) {
+  * Returns          true if the link is known about, else false
+  *
+  ******************************************************************************/
++namespace {
++std::mutex g_sco_disc_mutex;
++std::condition_variable g_sco_disc_cv;
++bool g_sco_all_disconnected = true;
++
++void btm_sco_notify_disconnected_waiters() {
++  if (BTM_GetNumScoLinks() == 0) {
++    std::lock_guard<std::mutex> lock(g_sco_disc_mutex);
++    g_sco_all_disconnected = true;
++    g_sco_disc_cv.notify_all();
++  }
++}
++}  // namespace
++
+ static bool btm_sco_removed(uint16_t hci_handle, tHCI_REASON reason) {
+   for (uint16_t sco_index = 0; sco_index < BTM_MAX_SCO_LINKS; sco_index++) {
+     auto& link = btm_cb.sco_cb.sco_db[sco_index];
+@@ -1230,6 +1248,7 @@ static bool btm_sco_removed(uint16_t hci_handle, tHCI_REASON reason) {
+ 
+       log::debug("Disconnected SCO link handle:{} reason:{}", hci_handle,
+                  hci_reason_code_text(reason));
++      btm_sco_notify_disconnected_waiters();
+       return true;
+     }
+   }
+@@ -1307,6 +1326,7 @@ static void btm_sco_on_disconnected(uint16_t hci_handle, tHCI_REASON reason) {
+ 
+     bluetooth::audio::sco::cleanup();
+   }
++  btm_sco_notify_disconnected_waiters();
+ }
+ 
+ /*******************************************************************************
+@@ -1333,6 +1353,7 @@ void btm_sco_acl_removed(const RawAddress* bda) {
+       }
+     }
+   }
++  btm_sco_notify_disconnected_waiters();
+ }
+ 
+ /*******************************************************************************
+@@ -1566,6 +1587,62 @@ uint8_t BTM_GetNumScoLinks(void) {
+   return num_scos;
+ }
+ 
++void btm_sco_disconnect_all_and_wait(uint32_t timeout_ms) {
++  if (is_main_thread()) {
++    log::warn("Called on main thread; disconnecting SCO links without waiting");
++    for (uint16_t i = 0; i < BTM_MAX_SCO_LINKS; i++) {
++      auto& link = btm_cb.sco_cb.sco_db[i];
++      if (link.state == SCO_ST_W4_CONN_RSP || link.state == SCO_ST_CONNECTING ||
++          link.state == SCO_ST_CONNECTED || link.state == SCO_ST_PEND_UNSNIFF) {
++        (void)BTM_RemoveSco(i);
++      }
++    }
++    return;
++  }
++
++  auto initiated = std::make_shared<bool>(false);
++  {
++    std::lock_guard<std::mutex> lock(g_sco_disc_mutex);
++    g_sco_all_disconnected = false;
++  }
++
++  if (!do_in_main_thread(base::BindOnce(
++          [](std::shared_ptr<bool> init_flag) {
++            uint8_t active = BTM_GetNumScoLinks();
++            if (active > 0) {
++              log::info("Disconnecting {} active SCO link(s) before shutdown", active);
++              for (uint16_t i = 0; i < BTM_MAX_SCO_LINKS; i++) {
++                auto& link = btm_cb.sco_cb.sco_db[i];
++                if (link.state == SCO_ST_W4_CONN_RSP || link.state == SCO_ST_CONNECTING ||
++                    link.state == SCO_ST_CONNECTED || link.state == SCO_ST_PEND_UNSNIFF) {
++                  tBTM_STATUS st = BTM_RemoveSco(i);
++                  log::info("BTM_RemoveSco({}) -> {}", i, static_cast<int>(st));
++                }
++              }
++            }
++            uint8_t remaining = BTM_GetNumScoLinks();
++            std::lock_guard<std::mutex> lock(g_sco_disc_mutex);
++            *init_flag = true;
++            if (remaining == 0) {
++              g_sco_all_disconnected = true;
++            }
++            g_sco_disc_cv.notify_all();
++          },
++          initiated))) {
++    log::warn("main_thread unavailable while disconnecting SCO links");
++    return;
++  }
++
++  std::unique_lock<std::mutex> lock(g_sco_disc_mutex);
++  bool ok = g_sco_disc_cv.wait_for(
++      lock, std::chrono::milliseconds(timeout_ms),
++      [&initiated]() { return *initiated && g_sco_all_disconnected; });
++  if (!ok) {
++    log::warn("Timed out after {}ms waiting for SCO disconnect (initiated={})",
++              timeout_ms, *initiated);
++  }
++}
++
+ /*******************************************************************************
+  *
+  * Function         BTM_IsScoActiveByBdaddr
+diff --git a/system/stack/btm/btm_sco.h b/system/stack/btm/btm_sco.h
+index 5082bc1..efc7275 100644
+--- a/system/stack/btm/btm_sco.h
++++ b/system/stack/btm/btm_sco.h
+@@ -303,3 +303,4 @@ bool btm_peer_supports_esco_2m_phy(RawAddress remote_bda);
+ bool btm_peer_supports_esco_3m_phy(RawAddress remote_bda);
+ bool btm_peer_supports_esco_ev3(RawAddress remote_bda);
+ void btm_sco_acl_removed(const RawAddress* bda);
++void btm_sco_disconnect_all_and_wait(uint32_t timeout_ms);

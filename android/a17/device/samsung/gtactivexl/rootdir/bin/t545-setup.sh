@@ -10,6 +10,7 @@
 #   camera (post-fs-data) BPS ISP module, torch for the camera HAL
 #   venus (post-fs-data) Venus video codec modules + firmware links (before class hal starts the V4L2 Codec2 HAL)
 #   nfc   (post-fs-data) NFC controller module (/dev/pn547) before class hal starts the NXP HAL
+#   fp    (post-fs)      QSEECOM/ION + Goodix GW32J1 modules (/dev/qseecom, /dev/qio, /dev/goodix_fp) before early_hal gatekeeper
 #   log     (service vendor.t545_log, post-fs) bring-up logs on the cache partition
 log() { echo "t545-setup: $*" > /dev/kmsg; }
 
@@ -48,6 +49,25 @@ modem)
     log "modem: EFS copies in $R"
   fi
   mkdir -p /data/vendor/tmp/tqftpserv
+  # LTE data plane (IPA v3.5.1 + rmnet): symlink device-native apnhlos ipa_fws.* and load rmnet + ipa BEFORE MPSS starts.
+  # Guarded by manual kill-switch (/mnt/vendor/t545cache/t545/lte/no_ipa) and crash-guard marker (ipa.probing).
+  LTE_CACHE=/mnt/vendor/t545cache/t545/lte
+  if [ -f $LTE_CACHE/no_ipa ]; then
+    log "modem: IPA disabled by $LTE_CACHE/no_ipa"
+  elif [ -f $LTE_CACHE/ipa.probing ]; then
+    log "modem: previous IPA probe reset the tablet, skipped (rm $LTE_CACHE/ipa.probing to retry)"
+  else
+    for f in /vendor/firmware/apnhlos/image/ipa_fws.*; do [ -e "$f" ] && ln -sf "$f" $F/; done
+    mkdir -p $LTE_CACHE 2>/dev/null
+    insmod /vendor/lib/modules/rmnet.ko || log "modem: insmod rmnet failed"
+    touch $LTE_CACHE/ipa.probing && sync
+    if insmod /vendor/lib/modules/ipa.ko; then
+      log "modem: rmnet + ipa loaded"
+    else
+      log "modem: insmod ipa failed"
+    fi
+    rm -f $LTE_CACHE/ipa.probing
+  fi
   start vendor.t545_tqftpserv
   start vendor.t545_rmtfs
   start vendor.t545_mss
@@ -82,6 +102,15 @@ adsp)
   # Routes as on the A16 image: MultiMedia1 (pcm C0D0, the AIDL primary module's default) -> SECONDARY_MI2S_RX -> two CS35L41, amp
   # gain 14/20; main mic AMIC1 -> ADC1 -> DEC1 -> INT3 MI2S TX -> MultiMedia2 (pcm C0D2), TX1 +18 dB (84 = 0 dB: a tone from the
   # speakers right next to the mic peaked at -30 dBFS)
+  # CSFB voice (q6voice OOT): load before ADSP starts so VoiceMMode1 binds at pcmC0D5 on initial sound card probe
+  if [ -f /mnt/vendor/t545cache/t545/lte/no_voice ]; then
+    log "adsp: q6voice disabled by /mnt/vendor/t545cache/t545/lte/no_voice"
+  else
+    for m in q6voice-common q6cvp q6cvs q6mvm q6voice q6voice-dai; do
+      insmod /vendor/lib/modules/$m.ko || log "adsp: insmod $m failed"
+    done
+    log "adsp: q6voice modules loaded"
+  fi
   for r in /sys/class/remoteproc/remoteproc*; do
     case "$(cat $r/name 2>/dev/null)" in *62400000*|adsp*)
       [ "$(cat $r/state)" = running ] || echo start > $r/state
@@ -154,14 +183,41 @@ nfc)
     log "nfc: $(ls -l /dev/pn547 2>&1)"
   fi
   ;;
+fp)
+  # QSEECOM/ION (/dev/qseecom, /dev/qio) + Goodix GW32J1 GPIO/Netlink (/dev/goodix_fp) before early_hal gatekeeper-t545.
+  # /mnt/vendor/t545cache/t545/fp/disable skips loading both modules.
+  if [ -f /mnt/vendor/t545cache/t545/fp/disable ]; then
+    log "fp: disabled by /mnt/vendor/t545cache/t545/fp/disable"
+  else
+    insmod /vendor/lib/modules/t545-qseecom.ko || log "fp: insmod t545-qseecom failed"
+    insmod /vendor/lib/modules/t545-goodix-fp.ko || log "fp: insmod t545-goodix-fp failed"
+    n=0
+    while [ $n -lt 20 ] && { [ ! -e /dev/qseecom ] || [ ! -e /dev/qio ] || [ ! -e /dev/goodix_fp ]; }; do
+      sleep 0.1; n=$((n+1))
+    done
+    for f in /sys/class/fingerprint/fingerprint/*; do
+      [ -f "$f" ] && chown system:system "$f" 2>/dev/null
+    done
+    log "fp: $(ls -l /dev/qseecom /dev/qio /dev/goodix_fp 2>&1 | tr '\n' ' ')"
+  fi
+  ;;
 log)
-  # (bring-up) kernel log on the cache partition, flushed every 5 s (logcat to a file needs a system domain): they survive the resets that lose the pstore copy
+  # (bring-up) kernel log on the cache partition (survives resets that lose pstore).
+  # Avoid global 5 s syncs (17k/day eMMC wakeups): check every 60 s and flush only when dmesg.txt grew.
   D=/mnt/vendor/t545cache/t545/native
   mkdir -p $D || exit 1
   for f in dmesg.txt logcat.txt logcat.txt.1 logcat.txt.2 logcat.txt.3; do [ -f $D/$f ] && mv -f $D/$f $D/prev.$f; done
   dmesg -w > $D/dmesg.txt 2>&1 &
   log "logs -> $D"
-  while :; do sync; sleep 5; done
+  last_sz=0
+  while :; do
+    sleep 60
+    cur_sz=$(wc -c < "$D/dmesg.txt" 2>/dev/null || echo 0)
+    if [ "$cur_sz" != "$last_sz" ]; then
+      sync "$D/dmesg.txt" 2>/dev/null || sync
+      last_sz=$cur_sz
+    fi
+  done
   ;;
 esac
 exit 0

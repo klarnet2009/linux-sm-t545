@@ -1,0 +1,108 @@
+--- /build3/perf-a17/before_userspace/external/v4l2_codec2/v4l2/V4L2Encoder.cpp	2026-12-01 01:18:10.095875362 +0200
++++ /build3/t545-los24/external/v4l2_codec2/v4l2/V4L2Encoder.cpp	2026-12-03 13:38:01.189676898 +0200
+@@ -1000,29 +1000,31 @@
+ 
+     std::unique_ptr<BitstreamBuffer> bitstreamBuffer =
+             std::move(mOutputBuffers[buffer->bufferId()]);
+-    // T545: videobuf2 keeps the output dmabuf mapped for the device and never syncs it (see the
+-    // input sync in V4L2Decoder). Sync it for the CPU, or readers can see stale cached bytes
+-    // instead of what Venus wrote, and a CPU write (VP8 below) could later overwrite a new frame.
++    // T545: videobuf2 keeps the output dmabuf mapped for the device and does not sync it on
++    // DQBUF. Sync only when V4L2Encoder itself accesses the buffer on the CPU (VP8 IVF strip
++    // or SPS/PPS injection); for plain H.264/HEVC pass-through, skip redundant double cache
++    // maintenance since downstream C2LinearBlock::map() handles CPU sync when mapped.
+     const int fd = bitstreamBuffer->dmabuf->handle()->data[0];
+-    const __u64 syncAccess = mIsVp8 ? DMA_BUF_SYNC_RW : DMA_BUF_SYNC_READ;
+-    struct dma_buf_sync sync = {.flags = DMA_BUF_SYNC_START | syncAccess};
+-    ioctl(fd, DMA_BUF_IOCTL_SYNC, &sync);
+     // T545: the Venus VP8 encoder (firmware VIDEO.VE.5.0) puts a 12 byte IVF frame header (frame
+     // size, 64 bit timestamp) in front of every frame and reports only the frame size as the
+     // payload, so the buffer holds 12 bytes more than bytesused says. Android expects the bare
+     // VP8 frame: with the header no decoder accepts the stream. Remove it when the size field
+     // matches.
+     if (mIsVp8 && encodedDataSize > 0) {
+-        C2WriteView view = bitstreamBuffer->dmabuf->map().get();
+-        if (view.error() == C2_OK && view.size() >= encodedDataSize + 12) {
+-            uint8_t* data = view.data();
+-            const uint32_t frameSize = data[0] | (data[1] << 8) | (data[2] << 16) |
+-                                       (static_cast<uint32_t>(data[3]) << 24);
+-            if (frameSize == encodedDataSize) memmove(data, data + 12, frameSize);
++        struct dma_buf_sync sync = {.flags = DMA_BUF_SYNC_START | DMA_BUF_SYNC_RW};
++        ioctl(fd, DMA_BUF_IOCTL_SYNC, &sync);
++        {
++            C2WriteView view = bitstreamBuffer->dmabuf->map().get();
++            if (view.error() == C2_OK && view.size() >= encodedDataSize + 12) {
++                uint8_t* data = view.data();
++                const uint32_t frameSize = data[0] | (data[1] << 8) | (data[2] << 16) |
++                                           (static_cast<uint32_t>(data[3]) << 24);
++                if (frameSize == encodedDataSize) memmove(data, data + 12, frameSize);
++            }
+         }
++        sync.flags = DMA_BUF_SYNC_END | DMA_BUF_SYNC_RW;
++        ioctl(fd, DMA_BUF_IOCTL_SYNC, &sync);
+     }
+-    sync.flags = DMA_BUF_SYNC_END | syncAccess;
+-    ioctl(fd, DMA_BUF_IOCTL_SYNC, &sync);
+     if (encodedDataSize > 0) {
+         if (!mInjectParamsBeforeIDR) {
+             // No need to inject SPS or PPS before IDR frames, we can just return the buffer as-is.
+@@ -1031,33 +1033,48 @@
+         } else if (!buffer->isKeyframe()) {
+             // We need to inject SPS and PPS before IDR frames, but this frame is not a key frame.
+             // We can return the buffer as-is, but need to update our SPS and PPS cache if required.
+-            C2ConstLinearBlock constBlock = bitstreamBuffer->dmabuf->share(
+-                    bitstreamBuffer->dmabuf->offset(), encodedDataSize, C2Fence());
+-            C2ReadView readView = constBlock.map().get();
+-            extractSPSPPS(readView.data(), encodedDataSize, &mCachedSPS, &mCachedPPS);
++            struct dma_buf_sync sync = {.flags = DMA_BUF_SYNC_START | DMA_BUF_SYNC_READ};
++            ioctl(fd, DMA_BUF_IOCTL_SYNC, &sync);
++            {
++                C2ConstLinearBlock constBlock = bitstreamBuffer->dmabuf->share(
++                        bitstreamBuffer->dmabuf->offset(), encodedDataSize, C2Fence());
++                C2ReadView readView = constBlock.map().get();
++                extractSPSPPS(readView.data(), encodedDataSize, &mCachedSPS, &mCachedPPS);
++            }
++            sync.flags = DMA_BUF_SYNC_END | DMA_BUF_SYNC_READ;
++            ioctl(fd, DMA_BUF_IOCTL_SYNC, &sync);
+             mOutputBufferDoneCb.Run(encodedDataSize, timestamp.InMicroseconds(),
+                                     buffer->isKeyframe(), std::move(bitstreamBuffer));
+         } else {
+             // We need to inject our cached SPS and PPS NAL units to the IDR frame. It's possible
+             // this frame already has SPS and PPS NAL units attached, in which case we only need to
+             // update our cached SPS and PPS.
+-            C2ConstLinearBlock constBlock = bitstreamBuffer->dmabuf->share(
+-                    bitstreamBuffer->dmabuf->offset(), encodedDataSize, C2Fence());
+-            C2ReadView readView = constBlock.map().get();
++            struct dma_buf_sync sync = {.flags = DMA_BUF_SYNC_START | DMA_BUF_SYNC_READ};
++            ioctl(fd, DMA_BUF_IOCTL_SYNC, &sync);
+ 
+             // Allocate a new buffer to copy the data with prepended SPS and PPS into.
+             std::unique_ptr<BitstreamBuffer> prependedBitstreamBuffer;
+             mFetchOutputBufferCb.Run(mOutputBufferSize, &prependedBitstreamBuffer);
+             if (!prependedBitstreamBuffer) {
++                sync.flags = DMA_BUF_SYNC_END | DMA_BUF_SYNC_READ;
++                ioctl(fd, DMA_BUF_IOCTL_SYNC, &sync);
+                 ALOGE("Failed to fetch output block");
+                 onError();
+                 return false;
+             }
+-            C2WriteView writeView = prependedBitstreamBuffer->dmabuf->map().get();
++            size_t newSize = 0;
++            {
++                C2ConstLinearBlock constBlock = bitstreamBuffer->dmabuf->share(
++                        bitstreamBuffer->dmabuf->offset(), encodedDataSize, C2Fence());
++                C2ReadView readView = constBlock.map().get();
++                C2WriteView writeView = prependedBitstreamBuffer->dmabuf->map().get();
+ 
+-            // If there is not enough space in the output buffer just return the original buffer.
+-            size_t newSize = prependSPSPPSToIDR(readView.data(), encodedDataSize, writeView.data(),
+-                                                writeView.size(), &mCachedSPS, &mCachedPPS);
++                // If there is not enough space in the output buffer just return the original buffer.
++                newSize = prependSPSPPSToIDR(readView.data(), encodedDataSize, writeView.data(),
++                                             writeView.size(), &mCachedSPS, &mCachedPPS);
++            }
++            sync.flags = DMA_BUF_SYNC_END | DMA_BUF_SYNC_READ;
++            ioctl(fd, DMA_BUF_IOCTL_SYNC, &sync);
+             if (newSize > 0) {
+                 mOutputBufferDoneCb.Run(newSize, timestamp.InMicroseconds(), buffer->isKeyframe(),
+                                         std::move(prependedBitstreamBuffer));

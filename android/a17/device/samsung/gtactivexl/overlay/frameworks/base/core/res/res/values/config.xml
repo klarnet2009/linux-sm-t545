@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<resources>
+    <!-- Physical 1200x1920 panel is 180 degrees inverted vs stock rotated SF path:
+         ROTATION_270 puts front camera on top and hardware keys on bottom. -->
+    <bool name="config_reverseDefaultRotation">true</bool>
+</resources>

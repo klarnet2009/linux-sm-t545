@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="org.t545.overlay.systemui">
+    <overlay android:targetPackage="com.android.systemui" android:isStatic="true" android:priority="90" />
+    <application android:hasCode="false" />
+</manifest>

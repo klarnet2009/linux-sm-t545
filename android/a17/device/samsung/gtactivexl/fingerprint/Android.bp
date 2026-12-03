@@ -1,0 +1,40 @@
+// SPDX-License-Identifier: Apache-2.0
+// T545 deadlock-proof AIDL IFingerprint V4 HAL wrapping Samsung BAuth fingerprint.goodix.so.
+
+cc_binary {
+    name: "android.hardware.biometrics.fingerprint-service.t545",
+    relative_install_path: "hw",
+    init_rc: ["android.hardware.biometrics.fingerprint-service.t545.rc"],
+    vintf_fragments: ["android.hardware.biometrics.fingerprint-service.t545.xml"],
+    srcs: [
+        "CancellationSignal.cpp",
+        "Fingerprint.cpp",
+        "FingerprintConfig.cpp",
+        "LockoutTracker.cpp",
+        "Session.cpp",
+        "service.cpp",
+    ],
+    cflags: [
+        "-DFPDATA_PATH=\"/data/vendor/biometrics/fp/User_{}\"",
+    ],
+    local_include_dirs: [
+        "include",
+    ],
+    shared_libs: [
+        "libbase",
+        "libbinder_ndk",
+        "libcutils",
+        "libhardware",
+        "libdl",
+        "liblog",
+        "android.hardware.biometrics.fingerprint-V4-ndk",
+        "android.hardware.biometrics.common-V4-ndk",
+        "android.hardware.biometrics.common.config",
+        "android.hardware.biometrics.common.thread",
+        "android.hardware.biometrics.common.util",
+    ],
+    static_libs: [
+        "libandroid.hardware.biometrics.fingerprint.lineage.Props",
+    ],
+    vendor: true,
+}

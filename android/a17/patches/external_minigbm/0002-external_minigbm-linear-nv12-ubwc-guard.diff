@@ -1,0 +1,23 @@
+--- /build3/perf-a17/before_userspace/external/minigbm/msm.c	2026-12-02 00:43:49.618148426 +0200
++++ /build3/t545-los24/external/minigbm/msm.c	2026-12-03 13:38:01.153676709 +0200
+@@ -293,8 +293,10 @@
+ 	msm_add_ubwc_combinations(drv, texture_source_formats, ARRAY_SIZE(texture_source_formats),
+ 				  &metadata, texture_use_flags);
+ 
++#ifndef QCOM_DISABLE_COMPRESSED_NV12
+ 	drv_modify_combination(drv, DRM_FORMAT_NV12, &metadata,
+ 			       BO_USE_SCANOUT | BO_USE_HW_VIDEO_ENCODER);
++#endif
+ 
+ 	return 0;
+ }
+@@ -334,7 +336,8 @@
+ 	uint64_t modifier =
+ 	    drv_pick_modifier(modifiers, count, modifier_order, ARRAY_SIZE(modifier_order));
+ 
+-	if (!bo->drv->compression && modifier == DRM_FORMAT_MOD_QCOM_COMPRESSED)
++	if ((!bo->drv->compression || !is_ubwc_fmt(format)) &&
++	    modifier == DRM_FORMAT_MOD_QCOM_COMPRESSED)
+ 		modifier = DRM_FORMAT_MOD_LINEAR;
+ 
+ 	return msm_bo_create_for_modifier(bo, width, height, format, modifier);

@@ -8,4 +8,8 @@
          android_usb stand-in sends none, so UsbDeviceManager missed every function switch and did not restart MtpService on
          the second switch to file transfer (A17N38). -->
     <bool name="config_enableUdcSysfsUsbStateUpdate">true</bool>
+    <!-- LTE tablet telephony capabilities (data + SMS + CSFB voice) -->
+    <bool name="config_voice_capable">true</bool>
+    <bool name="config_sms_capable">true</bool>
+    <bool name="config_mobile_data_capable">true</bool>
 </resources>

@@ -1,0 +1,29 @@
+# SPDX-License-Identifier: Apache-2.0
+# Event-driven USB gadget recovery daemon (t545-usb-recover) for DWC3 soft_connect
+# after host PC sleep/wake.
+type vendor_usb_recover, domain;
+type vendor_usb_recover_exec, exec_type, vendor_file_type, file_type;
+
+init_daemon_domain(vendor_usb_recover)
+
+# Kernel uevents (typec partner add, sm5705-usb online=1).
+allow vendor_usb_recover self:netlink_kobject_uevent_socket create_socket_perms_no_ioctl;
+
+# Read UDC state and toggle soft_connect (/sys/devices/.../a600000.dwc3/udc/a600000.dwc3/*).
+allow vendor_usb_recover sysfs_udc:dir r_dir_perms;
+allow vendor_usb_recover sysfs_udc:file rw_file_perms;
+
+# Read USB DRD role (/sys/devices/.../a600000.dwc3/usb_role/a600000.dwc3-role-switch/role).
+allow vendor_usb_recover sysfs_usb_role:dir r_dir_perms;
+allow vendor_usb_recover sysfs_usb_role:file r_file_perms;
+
+# Read VBUS online state (/sys/devices/platform/i2c-gpio-chg/.../sm5705-usb/online).
+allow vendor_usb_recover sysfs_batteryinfo:dir r_dir_perms;
+allow vendor_usb_recover sysfs_batteryinfo:file r_file_perms;
+
+# Read /config/usb_gadget/g1/UDC to confirm gadget is bound (never disrupt function switches).
+allow vendor_usb_recover configfs:dir r_dir_perms;
+allow vendor_usb_recover configfs:file r_file_perms;
+
+# Toggle USB runtime PM power/control ("on" while VBUS/OTG active, "auto" on battery).
+allow vendor_usb_recover sysfs_usb_rpm:file rw_file_perms;

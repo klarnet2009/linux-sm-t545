@@ -42,3 +42,17 @@
 /mnt/vendor/t545cache(/.*)?                                             u:object_r:t545_cache_file:s0
 /vendor/bin/tinymix                                                     u:object_r:t545_setup_exec:s0
 /dev/qcom_rmtfs_mem[0-9]+                                               u:object_r:t545_rmtfs_device:s0
+
+# Fingerprint + T545 Gatekeeper (A17N42)
+/vendor/bin/hw/android\.hardware\.gatekeeper-service\.t545             u:object_r:hal_gatekeeper_default_exec:s0
+/vendor/bin/hw/android\.hardware\.biometrics\.fingerprint-service\.t545 u:object_r:hal_fingerprint_default_exec:s0
+/dev/qseecom                                                            u:object_r:tee_device:s0
+/dev/qio                                                                u:object_r:ion_device:s0
+/dev/goodix_fp                                                          u:object_r:goodix_fp_device:s0
+/data/vendor/biometrics(/.*)?                                           u:object_r:fingerprint_vendor_data_file:s0
+# USB gadget reconnect daemon
+/vendor/bin/t545-usb-recover                                            u:object_r:vendor_usb_recover_exec:s0
+/vendor/bin/hw/android\.hardware\.radio-service\.t545                   u:object_r:hal_radio_default_exec:s0
+
+# Thermal AIDL V3 HAL (A17N48)
+/vendor/bin/hw/android\.hardware\.thermal-service\.t545                 u:object_r:hal_thermal_default_exec:s0

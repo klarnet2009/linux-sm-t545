@@ -1,0 +1,61 @@
+diff --git a/compositor/LayerData.h b/compositor/LayerData.h
+index 004c17a..86f7f7d 100644
+--- a/compositor/LayerData.h
++++ b/compositor/LayerData.h
+@@ -45,6 +45,7 @@ enum class TransferFunction : int32_t {
+   kUnknown,
+   kSrgb,
+   kPq,
++  kHlg,
+ };
+ 
+ /* Rotation is defined in the clockwise direction */
+diff --git a/drm/DrmPlane.cpp b/drm/DrmPlane.cpp
+index dc8ec8d..72c7500 100644
+--- a/drm/DrmPlane.cpp
++++ b/drm/DrmPlane.cpp
+@@ -316,6 +316,19 @@ bool DrmPlane::IsValidForLayer(const LayerData *layer) {
+     return false;
+   }
+ 
++  // Force CLIENT composition for HDR / BT.2020 layers on SDR displays so
++  // SurfaceFlinger RenderEngine performs GPU tone-mapping instead of
++  // scanning out raw PQ/HLG/BT.2020 buffers directly to the DPU.
++  if (layer->transfer_func == TransferFunction::kPq ||
++      layer->transfer_func == TransferFunction::kHlg ||
++      layer->colorspace == Colorspace::kBt2020Rgb ||
++      layer->colorspace == Colorspace::kBt2020Ycc ||
++      layer->colorspace == Colorspace::kBt2020Cycc) {
++    ALOGV("HDR/BT.2020 layer rejected on plane %d to force client tone-mapping",
++          GetId());
++    return false;
++  }
++
+   uint64_t drm_rotation = ToDrmRotation(layer->pi.transform);
+   if ((drm_rotation & transform_enum_mask_) != drm_rotation) {
+     ALOGV("Transform is not supported on plane %d", GetId());
+diff --git a/hwc3/ComposerClient.cpp b/hwc3/ComposerClient.cpp
+index 0e5d7d9..c769251 100644
+--- a/hwc3/ComposerClient.cpp
++++ b/hwc3/ComposerClient.cpp
+@@ -211,6 +211,8 @@ std::optional<TransferFunction> AidlToTransferFunc(
+   switch (transfer_func) {
+     case static_cast<int32_t>(common::Dataspace::TRANSFER_ST2084):
+       return TransferFunction::kPq;
++    case static_cast<int32_t>(common::Dataspace::TRANSFER_HLG):
++      return TransferFunction::kHlg;
+     case static_cast<int32_t>(common::Dataspace::TRANSFER_SRGB):
+       return TransferFunction::kSrgb;
+     case static_cast<int32_t>(common::Dataspace::UNKNOWN):
+diff --git a/utils/ColorUtil.cpp b/utils/ColorUtil.cpp
+index 59e8fee..601fb3f 100644
+--- a/utils/ColorUtil.cpp
++++ b/utils/ColorUtil.cpp
+@@ -91,6 +91,7 @@ ColorGamut ToColorGamut(Colorspace colorspace) {
+ bool NeedsTonemapping(TransferFunction tf) {
+   switch (tf) {
+     case TransferFunction::kPq:
++    case TransferFunction::kHlg:
+       return true;
+     case TransferFunction::kSrgb:
+       [[fallthrough]];

@@ -39,9 +39,10 @@ BOARD_WPA_SUPPLICANT_DRIVER := NL80211
 BOARD_HOSTAPD_DRIVER := NL80211
 WIFI_HIDL_UNIFIED_SUPPLICANT_SERVICE_RC_ENTRY := true
 BOARD_HAVE_BLUETOOTH := true
-# bring-up: ext4 so that files can be replaced over adb (remount); EROFS once it works
-BOARD_SYSTEMIMAGE_FILE_SYSTEM_TYPE := ext4
-BOARD_VENDORIMAGE_FILE_SYSTEM_TYPE := ext4
+# EROFS (LZ4HC): faster random cold-read on eMMC HS400, smaller images & less pagecache pressure
+BOARD_SYSTEMIMAGE_FILE_SYSTEM_TYPE := erofs
+BOARD_VENDORIMAGE_FILE_SYSTEM_TYPE := erofs
+BOARD_EROFS_COMPRESSOR := lz4hc,9
 TARGET_COPY_OUT_VENDOR := vendor
 TARGET_COPY_OUT_PRODUCT := system/product
 TARGET_COPY_OUT_SYSTEM_EXT := system/system_ext
@@ -55,10 +56,12 @@ DEVICE_MANIFEST_FILE := $(DEVICE_PATH)/manifest.xml
 
 # Graphics: drm_hwcomposer (hwc3), prebuilt Mesa freedreno (see device.mk), minigbm msm
 BOARD_USES_DRM_HWCOMPOSER := true
+NUM_FRAMEBUFFER_SURFACE_BUFFERS := 3
 # the prebuilt Mesa libraries are ELF files in PRODUCT_COPY_FILES
 BUILD_BROKEN_ELF_PREBUILT_PRODUCT_COPY_FILES := true
 
 # SELinux (permissive at bring-up: androidboot.selinux=permissive in the boot args)
+include device/lineage/sepolicy/libperfmgr/sepolicy.mk
 BOARD_VENDOR_SEPOLICY_DIRS += $(DEVICE_PATH)/sepolicy
 # system-side labels (A17N35: /data/nfc)
 SYSTEM_EXT_PRIVATE_SEPOLICY_DIRS += $(DEVICE_PATH)/sepolicy_private

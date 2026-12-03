@@ -1,0 +1,106 @@
+// SPDX-License-Identifier: Apache-2.0
+// SM-T545 (gtactivexl) Android 17 AIDL V4 QMI-over-QRTR Radio HAL
+
+cc_defaults {
+    name: "t545_radio_defaults",
+    vendor: true,
+    cpp_std: "c++20",
+    cflags: [
+        "-Wall",
+        "-Wextra",
+        "-Werror",
+        "-Wno-unused-parameter",
+        "-Wno-deprecated-declarations",
+    ],
+    shared_libs: [
+        "android.hardware.radio-V4-ndk",
+        "android.hardware.radio.config-V4-ndk",
+        "android.hardware.radio.data-V4-ndk",
+        "android.hardware.radio.messaging-V4-ndk",
+        "android.hardware.radio.modem-V4-ndk",
+        "android.hardware.radio.network-V4-ndk",
+        "android.hardware.radio.sim-V4-ndk",
+        "android.hardware.radio.voice-V4-ndk",
+        "libbase",
+        "libbinder_ndk",
+        "libcutils",
+        "liblog",
+        "libutils",
+    ],
+}
+
+cc_library_headers {
+    name: "libt545radio_headers",
+    vendor: true,
+    export_include_dirs: [
+        "include",
+        "include/t545radio",
+    ],
+}
+
+cc_library_static {
+    name: "libt545qmi",
+    defaults: ["t545_radio_defaults"],
+    header_libs: ["libt545radio_headers"],
+    export_header_lib_headers: ["libt545radio_headers"],
+    srcs: [
+        "qmi_core/qmi_core.cpp",
+        "qmi_core/tlv_codec.cpp",
+    ],
+}
+
+cc_library_static {
+    name: "libt545radio_core",
+    defaults: ["t545_radio_defaults"],
+    header_libs: ["libt545radio_headers"],
+    static_libs: ["libt545qmi"],
+    srcs: [
+        "core/radio_slot_context.cpp",
+        "core/RadioConfig.cpp",
+        "core/RadioModem.cpp",
+        "core/RadioSim.cpp",
+        "core/RadioNetwork.cpp",
+    ],
+}
+
+cc_library_static {
+    name: "libt545radio_data_sms",
+    defaults: ["t545_radio_defaults"],
+    header_libs: ["libt545radio_headers"],
+    static_libs: ["libt545qmi"],
+    srcs: [
+        "data_sms/rmnet_ctrl.cpp",
+        "data_sms/RadioData.cpp",
+        "data_sms/RadioMessaging.cpp",
+    ],
+}
+
+cc_library_static {
+    name: "libt545radio_voice",
+    defaults: ["t545_radio_defaults"],
+    header_libs: ["libt545radio_headers"],
+    static_libs: ["libt545qmi"],
+    srcs: [
+        "voice/voice_audio_hook.cpp",
+        "voice/RadioVoice.cpp",
+    ],
+}
+
+cc_binary {
+    name: "android.hardware.radio-service.t545",
+    defaults: ["t545_radio_defaults"],
+    relative_install_path: "hw",
+    overrides: ["rild"],
+    init_rc: ["android.hardware.radio-service.t545.rc"],
+    vintf_fragments: ["android.hardware.radio-service.t545.xml"],
+    header_libs: ["libt545radio_headers"],
+    static_libs: [
+        "libt545radio_core",
+        "libt545radio_data_sms",
+        "libt545radio_voice",
+        "libt545qmi",
+    ],
+    srcs: [
+        "core/service.cpp",
+    ],
+}

@@ -125,20 +125,81 @@ index b4aacca..271bad2 100644
      // The output pixel format.
      VideoPixelFormat mOutFormat = VideoPixelFormat::UNKNOWN;
 diff --git a/components/DecodeInterface.cpp b/components/DecodeInterface.cpp
-index db560db..e93f7b3 100644
+index db560db..3fded47 100644
 --- a/components/DecodeInterface.cpp
 +++ b/components/DecodeInterface.cpp
-@@ -125,6 +125,10 @@ DecodeInterface::DecodeInterface(const std::string& name,
+@@ -125,6 +125,12 @@ DecodeInterface::DecodeInterface(const std::string& name,
  
      std::vector<uint32_t> profiles;
      for (const auto& supportedProfile : caps.supportedProfiles) {
-+        // T545: only 8-bit 4:2:0 output exists here (no P010 in gralloc), so do not advertise
-+        // the other VP9 profiles; the software decoder covers them.
-+        if (*mVideoCodec == VideoCodec::VP9 && supportedProfile.profile != C2Config::PROFILE_VP9_0)
++        // T545: Venus supports 4:2:0 VP9 (Profile 0 8-bit NV12 and Profile 2 10-bit P010),
++        // not 4:2:2/4:4:4 (Profile 1/3); keep software decoder for Profile 1/3.
++        if (*mVideoCodec == VideoCodec::VP9 &&
++            supportedProfile.profile != C2Config::PROFILE_VP9_0 &&
++            supportedProfile.profile != C2Config::PROFILE_VP9_2)
 +            continue;
          if (isValidProfileForCodec(mVideoCodec.value(), supportedProfile.profile)) {
              profiles.push_back(static_cast<uint32_t>(supportedProfile.profile));
              maxSize.setWidth(std::max(maxSize.width, supportedProfile.max_resolution.width));
+@@ -150,10 +156,10 @@ DecodeInterface::DecodeInterface(const std::string& name,
+             profiles = {C2Config::PROFILE_VP8_0};
+             break;
+         case VideoCodec::VP9:
+-            profiles = {C2Config::PROFILE_VP9_0};
++            profiles = {C2Config::PROFILE_VP9_0, C2Config::PROFILE_VP9_2};
+             break;
+         case VideoCodec::HEVC:
+-            profiles = {C2Config::PROFILE_HEVC_MAIN};
++            profiles = {C2Config::PROFILE_HEVC_MAIN, C2Config::PROFILE_HEVC_MAIN_10};
+             break;
+         case VideoCodec::AV1:
+             profiles = {C2Config::PROFILE_AV1_0};
+@@ -407,9 +413,9 @@ DecodeInterface::DecodeInterface(const std::string& name,
+                     .withSetter(DefaultColorAspectsSetter)
+                     .build());
+ 
+-    // At this moment v4l2_codec2 support decoding this information only for
+-    // unprotected H264 and both protected and unprotected HEVC.
+-    if ((mVideoCodec == VideoCodec::H264 && !secureMode) || mVideoCodec == VideoCodec::HEVC) {
++    // Expose merged output color aspects for H264, HEVC, and VP9 (required for HDR10/HLG).
++    if ((mVideoCodec == VideoCodec::H264 && !secureMode) || mVideoCodec == VideoCodec::HEVC ||
++        mVideoCodec == VideoCodec::VP9) {
+         addParameter(DefineParam(mColorAspects, C2_PARAMKEY_COLOR_ASPECTS)
+                              .withDefault(new C2StreamColorAspectsInfo::output(
+                                      0u, C2Color::RANGE_UNSPECIFIED, C2Color::PRIMARIES_UNSPECIFIED,
+@@ -430,6 +436,32 @@ DecodeInterface::DecodeInterface(const std::string& name,
+                                          mCodedColorAspects)
+                              .build());
+     }
++
++    if (mVideoCodec == VideoCodec::HEVC || mVideoCodec == VideoCodec::VP9) {
++        C2HdrStaticMetadataStruct defaultStaticInfo{};
++        addParameter(DefineParam(mHdrStaticInfo, C2_PARAMKEY_HDR_STATIC_INFO)
++                             .withDefault(new C2StreamHdrStaticInfo::output(0u, defaultStaticInfo))
++                             .withFields({C2F(mHdrStaticInfo, mastering.red.x).inRange(0, 1),
++                                          C2F(mHdrStaticInfo, mastering.red.y).inRange(0, 1),
++                                          C2F(mHdrStaticInfo, mastering.green.x).inRange(0, 1),
++                                          C2F(mHdrStaticInfo, mastering.green.y).inRange(0, 1),
++                                          C2F(mHdrStaticInfo, mastering.blue.x).inRange(0, 1),
++                                          C2F(mHdrStaticInfo, mastering.blue.y).inRange(0, 1),
++                                          C2F(mHdrStaticInfo, mastering.white.x).inRange(0, 1),
++                                          C2F(mHdrStaticInfo, mastering.white.y).inRange(0, 1),
++                                          C2F(mHdrStaticInfo, mastering.maxLuminance).inRange(0, 65535),
++                                          C2F(mHdrStaticInfo, mastering.minLuminance).inRange(0, 6.5535),
++                                          C2F(mHdrStaticInfo, maxCll).inRange(0, 0xFFFF),
++                                          C2F(mHdrStaticInfo, maxFall).inRange(0, 0xFFFF)})
++                             .withSetter(HdrStaticInfoSetter)
++                             .build());
++    }
++}
++
++// static
++C2R DecodeInterface::HdrStaticInfoSetter(bool /*mayBlock*/,
++                                         C2P<C2StreamHdrStaticInfo::output>& /*me*/) {
++    return C2R::Ok();
+ }
+ 
+ size_t DecodeInterface::getInputBufferSize() const {
 diff --git a/components/EncodeComponent.cpp b/components/EncodeComponent.cpp
 index 65de283..239652c 100644
 --- a/components/EncodeComponent.cpp
@@ -229,6 +290,29 @@ index 12152e6..84ecaba 100644
                           .build());
  
      addParameter(
+diff --git a/components/include/v4l2_codec2/components/DecodeInterface.h b/components/include/v4l2_codec2/components/DecodeInterface.h
+index 7e513c5..ef65fa9 100644
+--- a/components/include/v4l2_codec2/components/DecodeInterface.h
++++ b/components/include/v4l2_codec2/components/DecodeInterface.h
+@@ -53,6 +53,9 @@ private:
+                                         const C2P<C2StreamColorAspectsTuning::output>& def,
+                                         const C2P<C2StreamColorAspectsInfo::input>& coded);
+ 
++    static C2R HdrStaticInfoSetter(bool mayBlock,
++                                   C2P<C2StreamHdrStaticInfo::output>& me);
++
+     // The kind of the component; should be C2Component::KIND_DECODER.
+     std::shared_ptr<C2ComponentKindSetting> mKind;
+     // The input format kind; should be C2FormatCompressed.
+@@ -99,6 +102,8 @@ private:
+     // former has higher priority. This parameter is used for component to provide color aspects
+     // as C2Info in decoded output buffers.
+     std::shared_ptr<C2StreamColorAspectsInfo::output> mColorAspects;
++    // HDR10 static metadata (SMPTE-2086 / CTA-861.3) passed through to SurfaceFlinger.
++    std::shared_ptr<C2StreamHdrStaticInfo::output> mHdrStaticInfo;
+ 
+     c2_status_t mInitStatus;
+     std::optional<VideoCodec> mVideoCodec;
 diff --git a/components/include/v4l2_codec2/components/VideoEncoder.h b/components/include/v4l2_codec2/components/VideoEncoder.h
 index eeb63c2..878fc22 100644
 --- a/components/include/v4l2_codec2/components/VideoEncoder.h
@@ -392,7 +476,7 @@ index d5b4901..ec8bf0d 100644
                          &V4L2ComponentFactory::create);
      if (property_get_bool("ro.vendor.v4l2_codec2.decoder.supported.av1", false))
 diff --git a/v4l2/V4L2Decoder.cpp b/v4l2/V4L2Decoder.cpp
-index 52b63b1..a9efd29 100644
+index 52b63b1..5f318bf 100644
 --- a/v4l2/V4L2Decoder.cpp
 +++ b/v4l2/V4L2Decoder.cpp
 @@ -8,7 +8,12 @@
@@ -736,26 +820,8 @@ index 52b63b1..a9efd29 100644
      if (mState == State::Idle) {
          ALOGV("Nothing need to flush, ignore.");
          return;
-@@ -777,7 +1012,8 @@ bool V4L2Decoder::changeResolution() {
- }
- 
- bool V4L2Decoder::setupOutputFormat(const ui::Size& size, const uint32_t requestedpixfmt) {
--    if (requestedpixfmt != 0) {
-+    // T545: gralloc (minigbm msm) has no P010, so take NV12 from Venus for 10-bit streams too.
-+    if (requestedpixfmt != 0 && requestedpixfmt != V4L2_PIX_FMT_P010) {
-         if (std::find(kSupportedOutputFourccs.begin(), kSupportedOutputFourccs.end(),
-                       requestedpixfmt) != kSupportedOutputFourccs.end()) {
-             if (mOutputQueue->setFormat(requestedpixfmt, size, 0) != std::nullopt) {
-@@ -796,6 +1032,7 @@ bool V4L2Decoder::setupOutputFormat(const ui::Size& size, const uint32_t request
-             continue;
-         }
- 
-+        if (pixfmt == V4L2_PIX_FMT_P010) continue;
-         if (mOutputQueue->setFormat(pixfmt, size, 0) != std::nullopt) {
-             return true;
-         }
 diff --git a/v4l2/V4L2Device.cpp b/v4l2/V4L2Device.cpp
-index f8df182..dc5f0e6 100644
+index f8df182..edf453d 100644
 --- a/v4l2/V4L2Device.cpp
 +++ b/v4l2/V4L2Device.cpp
 @@ -13,6 +13,7 @@
@@ -766,7 +832,15 @@ index f8df182..dc5f0e6 100644
  #include <inttypes.h>
  #include <linux/media.h>
  #include <linux/videodev2.h>
-@@ -2564,8 +2565,16 @@ const V4L2Device::DeviceInfos& V4L2Device::getDeviceInfosForType(V4L2Device::Typ
+@@ -1766,6 +1767,7 @@ std::vector<C2Config::profile_t> V4L2Device::queryC2Profiles(uint32_t pixFmt) {
+                   "use default values, Main");
+             profiles = {
+                     C2Config::PROFILE_HEVC_MAIN,
++                    C2Config::PROFILE_HEVC_MAIN_10,
+             };
+         }
+         break;
+@@ -2564,8 +2566,16 @@ const V4L2Device::DeviceInfos& V4L2Device::getDeviceInfosForType(V4L2Device::Typ
      }
  
      DeviceInfos deviceInfos;
@@ -784,7 +858,7 @@ index f8df182..dc5f0e6 100644
  
          scoped_refptr<V4L2Device> device = V4L2Device::create();
          if (!device->openDevicePath(path, type)) {
-@@ -2586,6 +2595,15 @@ const V4L2Device::DeviceInfos& V4L2Device::getDeviceInfosForType(V4L2Device::Typ
+@@ -2586,6 +2596,15 @@ const V4L2Device::DeviceInfos& V4L2Device::getDeviceInfosForType(V4L2Device::Typ
      return sDeviceInfosCache[type];
  }
  
@@ -815,7 +889,7 @@ index e3b9b14..c267ff2 100644
      std::optional<uint8_t> h264Level;
      if (isH264Profile(outputProfile)) {
 diff --git a/v4l2/V4L2Encoder.cpp b/v4l2/V4L2Encoder.cpp
-index 730827c..ea7ce66 100644
+index 730827c..eaa85ea 100644
 --- a/v4l2/V4L2Encoder.cpp
 +++ b/v4l2/V4L2Encoder.cpp
 @@ -7,6 +7,12 @@
@@ -968,37 +1042,100 @@ index 730827c..ea7ce66 100644
  
      ALOG_ASSERT(!mInputBuffers[bufferId]);
      mInputBuffers[bufferId] = std::move(frame);
-@@ -939,6 +1000,29 @@ bool V4L2Encoder::dequeueOutputBuffer() {
+@@ -939,6 +1000,31 @@ bool V4L2Encoder::dequeueOutputBuffer() {
  
      std::unique_ptr<BitstreamBuffer> bitstreamBuffer =
              std::move(mOutputBuffers[buffer->bufferId()]);
-+    // T545: videobuf2 keeps the output dmabuf mapped for the device and never syncs it (see the
-+    // input sync in V4L2Decoder). Sync it for the CPU, or readers can see stale cached bytes
-+    // instead of what Venus wrote, and a CPU write (VP8 below) could later overwrite a new frame.
++    // T545: videobuf2 keeps the output dmabuf mapped for the device and does not sync it on
++    // DQBUF. Sync only when V4L2Encoder itself accesses the buffer on the CPU (VP8 IVF strip
++    // or SPS/PPS injection); for plain H.264/HEVC pass-through, skip redundant double cache
++    // maintenance since downstream C2LinearBlock::map() handles CPU sync when mapped.
 +    const int fd = bitstreamBuffer->dmabuf->handle()->data[0];
-+    const __u64 syncAccess = mIsVp8 ? DMA_BUF_SYNC_RW : DMA_BUF_SYNC_READ;
-+    struct dma_buf_sync sync = {.flags = DMA_BUF_SYNC_START | syncAccess};
-+    ioctl(fd, DMA_BUF_IOCTL_SYNC, &sync);
 +    // T545: the Venus VP8 encoder (firmware VIDEO.VE.5.0) puts a 12 byte IVF frame header (frame
 +    // size, 64 bit timestamp) in front of every frame and reports only the frame size as the
 +    // payload, so the buffer holds 12 bytes more than bytesused says. Android expects the bare
 +    // VP8 frame: with the header no decoder accepts the stream. Remove it when the size field
 +    // matches.
 +    if (mIsVp8 && encodedDataSize > 0) {
-+        C2WriteView view = bitstreamBuffer->dmabuf->map().get();
-+        if (view.error() == C2_OK && view.size() >= encodedDataSize + 12) {
-+            uint8_t* data = view.data();
-+            const uint32_t frameSize = data[0] | (data[1] << 8) | (data[2] << 16) |
-+                                       (static_cast<uint32_t>(data[3]) << 24);
-+            if (frameSize == encodedDataSize) memmove(data, data + 12, frameSize);
++        struct dma_buf_sync sync = {.flags = DMA_BUF_SYNC_START | DMA_BUF_SYNC_RW};
++        ioctl(fd, DMA_BUF_IOCTL_SYNC, &sync);
++        {
++            C2WriteView view = bitstreamBuffer->dmabuf->map().get();
++            if (view.error() == C2_OK && view.size() >= encodedDataSize + 12) {
++                uint8_t* data = view.data();
++                const uint32_t frameSize = data[0] | (data[1] << 8) | (data[2] << 16) |
++                                           (static_cast<uint32_t>(data[3]) << 24);
++                if (frameSize == encodedDataSize) memmove(data, data + 12, frameSize);
++            }
 +        }
++        sync.flags = DMA_BUF_SYNC_END | DMA_BUF_SYNC_RW;
++        ioctl(fd, DMA_BUF_IOCTL_SYNC, &sync);
 +    }
-+    sync.flags = DMA_BUF_SYNC_END | syncAccess;
-+    ioctl(fd, DMA_BUF_IOCTL_SYNC, &sync);
      if (encodedDataSize > 0) {
          if (!mInjectParamsBeforeIDR) {
              // No need to inject SPS or PPS before IDR frames, we can just return the buffer as-is.
-@@ -984,6 +1068,10 @@ bool V4L2Encoder::dequeueOutputBuffer() {
+@@ -947,33 +1033,48 @@ bool V4L2Encoder::dequeueOutputBuffer() {
+         } else if (!buffer->isKeyframe()) {
+             // We need to inject SPS and PPS before IDR frames, but this frame is not a key frame.
+             // We can return the buffer as-is, but need to update our SPS and PPS cache if required.
+-            C2ConstLinearBlock constBlock = bitstreamBuffer->dmabuf->share(
+-                    bitstreamBuffer->dmabuf->offset(), encodedDataSize, C2Fence());
+-            C2ReadView readView = constBlock.map().get();
+-            extractSPSPPS(readView.data(), encodedDataSize, &mCachedSPS, &mCachedPPS);
++            struct dma_buf_sync sync = {.flags = DMA_BUF_SYNC_START | DMA_BUF_SYNC_READ};
++            ioctl(fd, DMA_BUF_IOCTL_SYNC, &sync);
++            {
++                C2ConstLinearBlock constBlock = bitstreamBuffer->dmabuf->share(
++                        bitstreamBuffer->dmabuf->offset(), encodedDataSize, C2Fence());
++                C2ReadView readView = constBlock.map().get();
++                extractSPSPPS(readView.data(), encodedDataSize, &mCachedSPS, &mCachedPPS);
++            }
++            sync.flags = DMA_BUF_SYNC_END | DMA_BUF_SYNC_READ;
++            ioctl(fd, DMA_BUF_IOCTL_SYNC, &sync);
+             mOutputBufferDoneCb.Run(encodedDataSize, timestamp.InMicroseconds(),
+                                     buffer->isKeyframe(), std::move(bitstreamBuffer));
+         } else {
+             // We need to inject our cached SPS and PPS NAL units to the IDR frame. It's possible
+             // this frame already has SPS and PPS NAL units attached, in which case we only need to
+             // update our cached SPS and PPS.
+-            C2ConstLinearBlock constBlock = bitstreamBuffer->dmabuf->share(
+-                    bitstreamBuffer->dmabuf->offset(), encodedDataSize, C2Fence());
+-            C2ReadView readView = constBlock.map().get();
++            struct dma_buf_sync sync = {.flags = DMA_BUF_SYNC_START | DMA_BUF_SYNC_READ};
++            ioctl(fd, DMA_BUF_IOCTL_SYNC, &sync);
+ 
+             // Allocate a new buffer to copy the data with prepended SPS and PPS into.
+             std::unique_ptr<BitstreamBuffer> prependedBitstreamBuffer;
+             mFetchOutputBufferCb.Run(mOutputBufferSize, &prependedBitstreamBuffer);
+             if (!prependedBitstreamBuffer) {
++                sync.flags = DMA_BUF_SYNC_END | DMA_BUF_SYNC_READ;
++                ioctl(fd, DMA_BUF_IOCTL_SYNC, &sync);
+                 ALOGE("Failed to fetch output block");
+                 onError();
+                 return false;
+             }
+-            C2WriteView writeView = prependedBitstreamBuffer->dmabuf->map().get();
+-
+-            // If there is not enough space in the output buffer just return the original buffer.
+-            size_t newSize = prependSPSPPSToIDR(readView.data(), encodedDataSize, writeView.data(),
+-                                                writeView.size(), &mCachedSPS, &mCachedPPS);
++            size_t newSize = 0;
++            {
++                C2ConstLinearBlock constBlock = bitstreamBuffer->dmabuf->share(
++                        bitstreamBuffer->dmabuf->offset(), encodedDataSize, C2Fence());
++                C2ReadView readView = constBlock.map().get();
++                C2WriteView writeView = prependedBitstreamBuffer->dmabuf->map().get();
++
++                // If there is not enough space in the output buffer just return the original buffer.
++                newSize = prependSPSPPSToIDR(readView.data(), encodedDataSize, writeView.data(),
++                                             writeView.size(), &mCachedSPS, &mCachedPPS);
++            }
++            sync.flags = DMA_BUF_SYNC_END | DMA_BUF_SYNC_READ;
++            ioctl(fd, DMA_BUF_IOCTL_SYNC, &sync);
+             if (newSize > 0) {
+                 mOutputBufferDoneCb.Run(newSize, timestamp.InMicroseconds(), buffer->isKeyframe(),
+                                         std::move(prependedBitstreamBuffer));
+@@ -984,6 +1085,10 @@ bool V4L2Encoder::dequeueOutputBuffer() {
          }
      }
  
